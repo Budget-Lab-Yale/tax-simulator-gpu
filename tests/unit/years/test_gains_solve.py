@@ -166,14 +166,13 @@ def _chain_spec():
     frame; the chain those margins make with the applier is checked in
     tests/unit/behavior/test_neutral_identity.py, on a frame that has them.
     """
-    return replace(builders.read_gains_chain_spec(), module_entries=())
+    return replace(builders.read_gains_chain_spec(), response_families=())
 
 
 def test_the_chain_spec_carries_every_behavioral_margin_behind_the_applier():
     """A gains scenario runs the whole pinned chain, applier first."""
     spec = builders.read_gains_chain_spec()
-    families = [entry["manifest"]["family"] for entry in spec.module_entries]
-    assert families == list(loader.FAMILY_ORDER[1:])
+    assert spec.response_families == loader.FAMILY_ORDER[1:]
 
 
 def _tables(law, behavioral=None):

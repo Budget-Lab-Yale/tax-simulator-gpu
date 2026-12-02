@@ -145,7 +145,7 @@ def test_a_leg_that_omits_a_margin_runs_it_at_the_values_that_silence_it():
     asked_for_nothing = behavior_config.read_behavior_leg(CONFIG_ROOT, "none")
     values = parameters.values_for_leg(asked_for_nothing)
 
-    _function, _manifest, defaults = loader.import_family("charity")
+    defaults = loader.response_step("charity").defaults
     assert values["charity"]["elasticity"] == 0.0
     # Everything the module ships that is not part of the silencing is untouched.
     assert values["charity"]["max_percent_change"] == defaults["max_percent_change"]

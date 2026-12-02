@@ -20,6 +20,7 @@ import pytest
 
 from taxmodel.behavior import balance_sheet as bs
 from taxmodel.behavior import loader, parameters
+from taxmodel.taxes import marginal_rates
 from taxmodel.taxes.calc.estate import ESTATE_ASSET_COLS
 
 # How far apart the two laws' marginal rates are in this test: ten percentage
@@ -149,18 +150,11 @@ def frame() -> dict[str, jnp.ndarray]:
 
 
 def prices(rate: float) -> dict[str, jnp.ndarray]:
-    """One marginal rate on every dollar and every asset any module prices."""
-    priced = {}
-    for family in loader.RESPONSE_FAMILIES:
-        _function, manifest, _defaults = loader.import_family(family)
-        for name in manifest.get("prices", ()):
-            priced[name] = jnp.full(3, rate, dtype=jnp.float64)
-    # The wealth module prices each balance-sheet column. The estate module's
-    # one price, the tax on a dollar of the taxable estate, comes from its
-    # manifest in the loop above.
-    for name in (*ESTATE_ASSET_COLS, *bs.DEBT_COLS, "estate_base_bump"):
-        priced[bs.wealth_tax_rate_key(name)] = jnp.full(3, rate, dtype=jnp.float64)
-    return priced
+    """One marginal rate on every dollar and every asset the model prices."""
+    return {
+        name: jnp.full(3, rate, dtype=jnp.float64)
+        for name in marginal_rates.priced_rate_names()
+    }
 
 
 def run_at_neutral(family: str) -> tuple[dict, dict]:
@@ -168,22 +162,18 @@ def run_at_neutral(family: str) -> tuple[dict, dict]:
     records = frame()
     reform = prices(BASELINE_RATE + RATE_GAP)
     baseline = prices(BASELINE_RATE)
-    entries = [
-        entry
-        for entry in loader.chain_entries()
-        if entry["manifest"].get("family") == family
-    ]
-    assert len(entries) == 1, f"{family} should be one module in the pinned chain"
-    chain = loader.compose(entries, tuple(records), tuple(reform))
-    after = chain(
-        records,
-        reform,
-        baseline,
-        {family: parameters.neutral_values(family)}
-        if family in parameters.loader.FAMILY_MODULES
-        else {},
-    )
-    return after, records
+    draws = {
+        name: records[name]
+        for name in loader.MODULE_DRAW_COLUMNS
+        if name in records
+    }
+    if family == "kg_dynamics":
+        changed = loader.kg_applier_at_neutral(records, reform, baseline, {}, draws)
+    else:
+        step = loader.response_step(family)
+        params = {**step.defaults, **parameters.neutral_values(family)}
+        changed = step.function(records, reform, baseline, params, draws)
+    return {**records, **changed}, records
 
 
 @pytest.mark.parametrize("family", loader.FAMILY_ORDER)
@@ -227,8 +217,9 @@ def test_the_whole_chain_at_neutral_returns_the_frame_it_was_given():
     reform = prices(BASELINE_RATE + RATE_GAP)
     baseline = prices(BASELINE_RATE)
 
-    chain = loader.compose(loader.chain_entries(), tuple(records), tuple(reform))
-    after = chain(records, reform, baseline, parameters.all_neutral())
+    after = loader.plain_behavior_builder()(
+        records, None, reform, baseline, parameters.all_neutral()
+    )
 
     for name, value in records.items():
         np.testing.assert_array_equal(
@@ -248,7 +239,6 @@ def test_two_elasticities_trace_to_the_same_program():
     records = frame()
     reform = prices(BASELINE_RATE + RATE_GAP)
     baseline = prices(BASELINE_RATE)
-    chain = loader.compose(loader.chain_entries(), tuple(records), tuple(reform))
 
     def recipe(elasticity: float) -> str:
         values = parameters.all_neutral()
@@ -256,46 +246,19 @@ def test_two_elasticities_trace_to_the_same_program():
         values["charity"]["elasticity"] = jnp.asarray(elasticity, dtype=jnp.float64)
         return str(
             jax.make_jaxpr(
-                lambda numbers: chain(records, reform, baseline, numbers)
+                lambda numbers: loader.apply_behavior_chain(
+                    records, reform, baseline, numbers
+                )
             )(values)
         )
 
     assert recipe(-0.5) == recipe(-1.0)
 
 
-@pytest.mark.parametrize("family", loader.FAMILY_ORDER)
-def test_a_margin_returns_only_the_columns_it_declares(family: str):
-    """Each module, called on its own, returns columns its manifest writes."""
-    records = frame()
-    entry = next(
-        entry
-        for entry in loader.chain_entries()
-        if entry["manifest"].get("family") == family
-    )
-    params = dict(entry.get("params", {}))
-    if family in parameters.loader.FAMILY_MODULES:
-        params.update(parameters.neutral_values(family))
-    draws = {name: records[name] for name in loader.MODULE_DRAW_COLUMNS if name in records}
-    returned = entry["function"](
-        records,
-        prices(BASELINE_RATE + RATE_GAP),
-        prices(BASELINE_RATE),
-        params,
-        draws,
-    )
-    undeclared = set(returned) - set(entry["manifest"]["writes"])
-    assert not undeclared, (
-        f"the {family} margin returned {sorted(undeclared)}, which its manifest "
-        "does not declare"
-    )
-
-
 def test_every_family_in_the_pinned_order_has_a_module():
-    """The chain is the whole list: ten families, ten modules, in one order."""
-    entries = loader.chain_entries()
-    assert [entry["manifest"]["family"] for entry in entries] == list(
-        loader.FAMILY_ORDER
-    )
+    """The chain is the whole list: ten families, in one fixed order."""
+    assert loader.FAMILY_ORDER == ("kg_dynamics", *loader.RESPONSE_FAMILIES)
+    assert len(loader.FAMILY_ORDER) == 10
 
 
 def test_a_missing_value_comes_back_missing():
@@ -321,7 +284,6 @@ def test_a_missing_value_comes_back_missing():
     reform = prices(BASELINE_RATE + RATE_GAP)
     baseline = prices(BASELINE_RATE)
 
-    chain = loader.compose(loader.chain_entries(), tuple(records), tuple(reform))
     # Every margin turned on, so that the columns are passed through by modules
     # that are actually computing a response rather than by modules at neutral.
     responding = parameters.all_neutral()
@@ -335,7 +297,7 @@ def test_a_missing_value_comes_back_missing():
         "elasticity_pass_through": jnp.asarray(0.052),
         "elasticity_rent": jnp.asarray(0.040),
     }
-    after = chain(records, reform, baseline, responding)
+    after = loader.apply_behavior_chain(records, reform, baseline, responding)
 
     for name in blank_first:
         assert np.isnan(np.asarray(after[name])[0]), (

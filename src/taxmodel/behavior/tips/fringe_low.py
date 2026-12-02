@@ -28,12 +28,11 @@ rate on a dollar of each earner's tipped pay.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
 
 import jax.numpy as jnp
 
 from taxmodel.behavior import balance_sheet as bs
-from taxmodel.behavior import loader
+from taxmodel.behavior import provision_applies, run_fact
 from taxmodel.frame.steps_jax import FILING_JOINT
 
 Array = jnp.ndarray
@@ -57,50 +56,12 @@ DEFAULTS: dict[str, float] = {
     "first_year": 2025,
 }
 
+# Zero elasticities relabel no pay on either margin.
+ZERO_RESPONSE: dict[str, float] = {"e_intensive": 0.0, "e_extensive": 0.0}
+
 # The reform law's cap on deductible tips, as the frame names it. The frame
 # joins every compiled law parameter on under its section-prefixed name.
 TIPS_DEDUCTION_LIMIT = "below.tip_ded_limit"
-
-# The current year and the reform law's tips deduction limit come from the
-# run, on the frame; `params` stands in for a caller testing the module on a
-# hand-built frame. See `loader.run_fact`.
-MANIFEST: dict[str, Any] = {
-    "name": "tips_fringe_low",
-    # The function in this file that is the response.
-    "entry_point": "tips",
-    # With both elasticities at zero, no pay is relabeled on either margin.
-    "zero_response": {"e_intensive": 0.0, "e_extensive": 0.0},
-    "family": "tips",
-    "reads": (
-        "year",
-        "weight",
-        "filing_status",
-        "wages_base1",
-        "wages_base2",
-        "tips1",
-        "tips2",
-        "ot1",
-        "ot2",
-        TIPS_DEDUCTION_LIMIT,
-    ),
-    "writes": (
-        "tips1",
-        "tips2",
-        "wages_base1",
-        "wages_base2",
-        # 1.0 for a household where at least one earner's tips gain was larger
-        # than the base wages available, so base wages stopped at zero and
-        # total pay rose. 0.0 everywhere else.
-        "tips_wage_floor_binding",
-    ),
-    # The income-tax rate on the next dollar of each earner's tips, with no
-    # payroll tax.
-    "prices": ("mtr_tips1", "mtr_tips2"),
-    "discrete_prices": (),
-    # The two per-household uniform draws the frame carries, one per earner.
-    # They decide which untipped workers become tipped.
-    "draws": loader.MODULE_DRAW_COLUMNS,
-}
 
 
 def _weighted_mean(values: Array, weights: Array) -> Array:
@@ -154,8 +115,8 @@ def tips(
     household_pay = pay1 + pay2
     household_tips = tips1 + tips2
 
-    year = loader.run_fact(records, params, "year", "tips")
-    deduction_applies = loader.provision_applies(
+    year = run_fact(records, params, "year", "tips")
+    deduction_applies = provision_applies(
         records, params, TIPS_DEDUCTION_LIMIT, "tips"
     )
 

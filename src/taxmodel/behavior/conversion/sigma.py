@@ -63,24 +63,8 @@ DEFAULTS: dict[str, Any] = {
     "conversions": None,
 }
 
-MANIFEST: dict[str, Any] = {
-    "name": "conversion_sigma",
-    # The function in this file that is the response.
-    "entry_point": "apply_conversions",
-    # With no conversion table there is nothing to convert.
-    "zero_response": {"conversions": None},
-    "family": "conversion",
-    "reads": tuple(name for columns in LEG_SOURCE_COLUMNS for name in columns)
-    + tuple(name for companions in COMPANION_COLUMNS.values() for name in companions),
-    "writes": tuple(name for columns in LEG_SOURCE_COLUMNS for name in columns)
-    + tuple(name for companions in COMPANION_COLUMNS.values() for name in companions)
-    + (CLAMPED_SHARE_COLUMN,),
-    # This module reads no marginal rates; the conversion was priced in the
-    # behavioral solve.
-    "prices": (),
-    "discrete_prices": (),
-    "draws": (),
-}
+# With no conversion table there is nothing to convert.
+ZERO_RESPONSE: dict[str, Any] = {"conversions": None}
 
 
 def apply_conversions(

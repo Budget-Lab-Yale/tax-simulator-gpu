@@ -18,8 +18,8 @@ parameter values.
 
 The reader enforces five rules.
 
-1. A margin absent from ``margins`` runs at the neutral parameter values in
-   its module's manifest, at which the module returns its columns unchanged.
+1. A margin absent from ``margins`` runs at its module's neutral parameter
+   values, at which the module returns its columns unchanged.
 
 2. A margin present must state every parameter it takes. An unknown margin
    name, an unknown parameter name, or a missing parameter stops the run
@@ -168,7 +168,7 @@ def _configurable_parameters(family: str) -> tuple[str, ...]:
     the law supplies.
     """
 
-    _function, _manifest, defaults = loader.import_family(family)
+    defaults = loader.response_step(family).defaults
     supplied = set(RUN_SUPPLIED_PARAMS.get(family, ()))
     return tuple(name for name in defaults if name not in supplied)
 

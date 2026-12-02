@@ -57,7 +57,6 @@ from taxmodel.behavior.wealth.avoidance import (
     CONCEALED_SHARE_CLOSELY_HELD_COL,
     CONCEALED_SHARE_MARKETABLE_COL,
 )
-from taxmodel.frame.steps_jax import ESTATE_ASSET_COLS
 
 Array = jnp.ndarray
 Records = Mapping[str, Array]
@@ -81,42 +80,8 @@ DEFAULTS: dict[str, float] = {
     "estate_reporting_elasticity": ESTATE_REPORTING_ELASTICITY,
 }
 
-# Columns the wealth module writes, with the value used when it did not run.
-# A concealed share of zero means nothing was concealed.
-WEALTH_CONCEALED_SHARE_COLS: dict[str, float] = {
-    CONCEALED_SHARE_MARKETABLE_COL: 0.0,
-    CONCEALED_SHARE_CLOSELY_HELD_COL: 0.0,
-}
-
-# This module runs after the evasion and wealth modules, whose columns it
-# reads. FAMILY_ORDER in behavior/loader.py sets the order.
-MANIFEST: dict[str, object] = {
-    "name": "estate_avoidance",
-    # The function in this file that is the response.
-    "entry_point": "estate_avoidance",
-    # The reported estate scales by the elasticity applied to the change in
-    # the estate rate, so a zero elasticity reports the estate unchanged.
-    "zero_response": {"estate_reporting_elasticity": 0.0},
-    "family": "estate",
-    "reads": (
-        *ESTATE_ASSET_COLS,
-        "sole_prop1",
-        "sole_prop2",
-        "part_active",
-        "part_passive",
-        "scorp_active",
-        "scorp_passive",
-        "rent",
-    ),
-    # Columns the evasion and wealth modules write, if they ran. Where evasion
-    # did not run each of its three factors reads as one; where wealth
-    # concealment did not run each of its two shares reads as zero.
-    "optional_reads": (*bs.EVASION_FACTOR_COLS, *WEALTH_CONCEALED_SHARE_COLS),
-    "writes": ("estate_concealed_frac",),
-    "prices": (bs.ESTATE_TAXABLE_BASE_RATE_KEY,),
-    "discrete_prices": (),
-    "draws": (),
-}
+# A zero elasticity leaves the reported estate unchanged.
+ZERO_RESPONSE: dict[str, float] = {"estate_reporting_elasticity": 0.0}
 
 
 def _capped_estate_rate(prices: Mapping[str, Array]) -> Array:

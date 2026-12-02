@@ -308,7 +308,7 @@ def test_entity_shifting_without_the_gains_model_is_refused(tmp_path):
     a leg that turns the margin on without binding kg_dynamics before anything
     compiles.
     """
-    from taxmodel.behavior import loader as behavior_loader
+    from taxmodel.behavior.config import BehaviorConfigError
 
     leg = "tests/entity_shifting_without_gains"
     path = write_runscript(
@@ -316,7 +316,7 @@ def test_entity_shifting_without_the_gains_model_is_refused(tmp_path):
         [f"es_alone,{TEST_REFORM},default,{leg},2026:2027,\n"],
     )
     planned = plan(path, tmp_path)
-    with pytest.raises(behavior_loader.ManifestError, match="turns on entity shifting without"):
+    with pytest.raises(BehaviorConfigError, match="turns on entity shifting without"):
         run_plan.check_behavior_legs(planned)
 
 

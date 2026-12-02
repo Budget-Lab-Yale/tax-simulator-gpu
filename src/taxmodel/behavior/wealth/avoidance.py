@@ -75,6 +75,12 @@ DEFAULTS: dict[str, float] = {
     "concealed_share_closely_held": CONCEALED_SHARE_CLOSELY_HELD,
 }
 
+# Zero elasticities keep reported shares at one and concealed shares at zero.
+ZERO_RESPONSE: dict[str, float] = {
+    "public_elasticity": 0.0,
+    "closely_held_elasticity": 0.0,
+}
+
 # Which reported income legs each class of concealed wealth takes with it,
 # and which column decides whether the household has that income at all.
 #
@@ -109,11 +115,6 @@ _SCALED_INCOME_COLS: tuple[str, ...] = tuple(
         name for _gate, scaled, _kind in CONCEALED_INCOME_GROUPS for name in scaled
     )
 )
-_GATE_COLS: tuple[str, ...] = tuple(
-    dict.fromkeys(
-        name for gate, _scaled, _kind in CONCEALED_INCOME_GROUPS for name in gate
-    )
-)
 
 # The two concealed shares this module writes on the record for the estate
 # avoidance module.
@@ -123,47 +124,6 @@ CONCEALED_SHARE_COLS: tuple[str, ...] = (
     CONCEALED_SHARE_MARKETABLE_COL,
     CONCEALED_SHARE_CLOSELY_HELD_COL,
 )
-
-# This module runs after the income-evasion module, whose hidden income
-# removes assets from reported wealth, and after the capital-gains model,
-# whose realized long-term gain it scales. The estate avoidance module runs
-# after it and reads the two concealed shares. FAMILY_ORDER in
-# behavior/loader.py sets the order.
-MANIFEST: dict[str, object] = {
-    "name": "wealth_avoidance",
-    # The function in this file that is the response.
-    "entry_point": "wealth_avoidance",
-    # The reported share of each class of wealth is exp(rate change times
-    # elasticity), so zero elasticities give reported shares of one and
-    # concealed shares of zero.
-    "zero_response": {"public_elasticity": 0.0, "closely_held_elasticity": 0.0},
-    "family": "wealth",
-    "reads": (
-        *bs.MARKETABLE_ASSET_COLS,
-        *bs.CLOSELY_HELD_ASSET_COLS,
-        *bs.DEBT_COLS,
-        *_SCALED_INCOME_COLS,
-        *_GATE_COLS,
-    ),
-    # Columns the income-evasion module writes, if it ran. Where it did not,
-    # each factor reads as one, the default
-    # `balance_sheet.evaded_closely_held_income_share` supplies.
-    # The gains applier's record of how much the corporate markdown lowered
-    # realized long-term gains, present only when the gains model runs.
-    "optional_reads": (*bs.EVASION_FACTOR_COLS, CORPORATE_MARKDOWN_GAINS_COLUMN),
-    "writes": (
-        "net_worth",
-        *_SCALED_INCOME_COLS,
-        *CONCEALED_SHARE_COLS,
-        CORPORATE_MARKDOWN_GAINS_COLUMN,
-    ),
-    "prices": tuple(
-        bs.wealth_tax_rate_key(name)
-        for name in (*bs.MARKETABLE_ASSET_COLS, *bs.CLOSELY_HELD_ASSET_COLS)
-    ),
-    "discrete_prices": (),
-    "draws": (),
-}
 
 
 def avoided_and_concealed_shares(
