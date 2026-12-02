@@ -1,7 +1,7 @@
 import jax.numpy as jnp
 import numpy as np
 
-from taxmodel.taxes.calc.payroll import PayrollLaw, calc_pr
+from taxmodel.taxes.calc.payroll import PayrollLaw, calc_employer_fica, calc_pr
 
 LAW = PayrollLaw(
     tips_exempt=0.0,
@@ -75,3 +75,23 @@ def test_additional_medicare_uses_combined_earnings_without_employer_match():
     # Combined wages exceed the invented $20,000 threshold by $2,000.
     np.testing.assert_allclose(result["liab_add_med"], 20.0)
     np.testing.assert_allclose(result["liab_pr_ee"] - result["liab_pr_er"], 20.0)
+
+
+def test_employer_fica_helper_matches_full_payroll_calculator():
+    exempt_law = PayrollLaw(
+        **{**LAW.__dict__, "tips_exempt": 1.0, "ot_exempt": 1.0}
+    )
+    sample = records(
+        wages_base1=jnp.array([4_000.0, 12_000.0]),
+        wages_base2=jnp.array([9_000.0, 2_000.0]),
+        tips1=jnp.array([500.0, 1_000.0]),
+        ot2=jnp.array([400.0, 600.0]),
+        trad_contr_er1=jnp.array([300.0, 500.0]),
+        sole_prop1=jnp.array([5_000.0, 0.0]),
+    )
+    for law in (LAW, exempt_law):
+        full = calc_pr(sample, law)
+        slim = calc_employer_fica(sample, law)
+        assert tuple(slim) == ("liab_fica_er1", "liab_fica_er2")
+        np.testing.assert_array_equal(slim["liab_fica_er1"], full["liab_fica_er1"])
+        np.testing.assert_array_equal(slim["liab_fica_er2"], full["liab_fica_er2"])

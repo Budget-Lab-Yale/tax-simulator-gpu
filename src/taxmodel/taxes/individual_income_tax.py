@@ -54,6 +54,7 @@ from taxmodel.taxes.calc.estate import (
     EstateParameters,
     calc_estate,
 )
+from taxmodel.taxes.calc.payroll import calc_pr
 from taxmodel.taxes.calc.wealth import calc_wealth
 from taxmodel.taxes.law_for_calculators import YearLaw
 
@@ -355,6 +356,22 @@ def income_tax_plus_employee_payroll_from_results(
     return results["liab_iit_net"] + results["liab_pr_ee"]
 
 
+def employee_payroll_tax(
+    records: Records,
+    law: YearLaw,
+    *,
+    double_run: bool | None = None,
+) -> Array:
+    """Employee payroll tax, one value per household.
+
+    Includes the employee's half of FICA, the employee's half of SECA, and the
+    additional Medicare tax. `double_run` is accepted and ignored, since the
+    charitable choice is an income-tax question.
+    """
+    del double_run
+    return calc_pr(records, law.payroll)["liab_pr_ee"]
+
+
 def net_worth_from_balance_sheet(records: Records) -> Array:
     """Assets less debts, added up from the balance-sheet columns.
 
@@ -481,10 +498,10 @@ def derivative(
 ) -> dict[str, Array]:
     """Differentiate a tax outcome with respect to continuous household inputs.
 
-    `outcome` is one of the four this module offers: `net_income_tax`,
-    `income_tax_plus_employee_payroll`, `wealth_tax`, or what
-    `estate_tax_outcome` returns. The caller chooses which taxes belong in the
-    price.
+    `outcome` is one of the outcomes this module offers: `net_income_tax`,
+    `employee_payroll_tax`, `income_tax_plus_employee_payroll`, `wealth_tax`,
+    or what `estate_tax_outcome` returns. The caller chooses which taxes belong
+    in the price.
 
     `input_names` lists the frame columns to differentiate with respect to. The
     result has one array per requested input and one value per household,
@@ -525,8 +542,10 @@ def taxes_and_derivatives(
     liabilities from that pass are returned alongside the gradients.
 
     `outcomes` names each price and says how to read it off the finished
-    results: the individual income tax is the `liab_iit_net` column, and the
-    price a worker faces is that column plus `liab_pr_ee`. Only an outcome that
+    results, such as `liab_iit_net` for individual income tax. The worker's
+    combined rate is the income-tax rate plus the employee payroll-tax rate
+    (`marginal_rates.taxes_and_rates` adds the gradient of
+    `employee_payroll_tax` onto the income-tax gradient). Only an outcome that
     can be read off one run of the chain can share that run. The wealth tax is
     charged on net worth added up from the balance sheet (see
     `net_worth_from_balance_sheet`), so it keeps its own `derivative` call.

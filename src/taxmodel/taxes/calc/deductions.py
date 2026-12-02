@@ -324,9 +324,13 @@ def _deductions_by_business(
     Retirement contributions are split across self-employment earnings only. A
     unit with none of the relevant income has no reduction.
     """
-    sole_prop, part, farm = 0.0, 0.0, 0.0
+    positive_by_earner = {
+        (name, earner): floored_at(records[f"{name}{earner}"], 0.0)
+        for name in ("sole_prop", "part_se", "farm")
+        for earner in ("1", "2")
+    }
     positive = {
-        name: floored_at(records[f"{name}1"], 0.0) + floored_at(records[f"{name}2"], 0.0)
+        name: positive_by_earner[name, "1"] + positive_by_earner[name, "2"]
         for name in ("sole_prop", "part_se", "farm")
     }
     positive_scorp = floored_at(records["scorp"], 0.0)
@@ -343,10 +347,11 @@ def _deductions_by_business(
         0.0,
     )
     unit_amount_per_dollar = retirement_per_dollar + health_per_dollar
+    sole_prop, part, farm = 0.0, 0.0, 0.0
     for earner in ("1", "2"):
-        earner_sole_prop = floored_at(records[f"sole_prop{earner}"], 0.0)
-        earner_part = floored_at(records[f"part_se{earner}"], 0.0)
-        earner_farm = floored_at(records[f"farm{earner}"], 0.0)
+        earner_sole_prop = positive_by_earner["sole_prop", earner]
+        earner_part = positive_by_earner["part_se", earner]
+        earner_farm = positive_by_earner["farm", earner]
         total = earner_sole_prop + earner_part + earner_farm
         has_earnings = total > 0.0
         safe_total = jnp.where(has_earnings, total, 1.0)

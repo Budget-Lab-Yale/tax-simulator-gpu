@@ -143,13 +143,18 @@ class Price:
     from_results: individual_income_tax.OutcomeFromResults
 
 
-# The two prices. Every column name and every derivative pass below is built
-# from this tuple.
+# The two prices. Every priced-dollar column name is built from this tuple.
+#
+# The worker's rate (`_plus_employee_payroll`) is the income-tax rate plus the
+# employee payroll-tax rate. Employee payroll tax depends only on the payroll
+# calculator, so `taxes_and_rates` takes one backward pass through the full
+# chain for individual income tax, differentiates employee payroll tax through
+# the payroll calculator alone, and adds the two gradients.
 #
 # The two taxes on wealth get their own passes. The wealth tax is charged on
 # net worth added up from the balance sheet, so no run of the chain produces
 # it. The estate tax is kept separate because carrying its transposed program
-# through every shared backward pass makes a bigger compiled program than one
+# through the shared backward pass makes a bigger compiled program than one
 # forward run of the estate calculator.
 PRICES: tuple[Price, ...] = (
     Price("", individual_income_tax.net_income_tax, individual_income_tax.net_income_tax_from_results),
@@ -302,14 +307,14 @@ def taxes_and_rates(
     derivatives of, and `individual_income_tax.taxes_and_derivatives` returns
     both from it.
 
-    Four reverse-mode passes: income tax, income tax plus the employee's
-    payroll tax, the wealth tax, and the estate tax. The first two are carried
-    backwards through one shared run of the calculators, which is also the run
-    the liabilities come from. The two taxes on wealth get a run each, for the
-    reasons given where `PRICES` is defined. The first two passes are reported
-    for every priced dollar in `PRICED_DOLLARS`, the last two for each
-    balance-sheet column, and the estate tax also for a dollar of the taxable
-    estate itself (`ESTATE_BASE_RATE`).
+    Four reverse-mode passes: individual income tax through the shared run of
+    the calculators (which also produces the liabilities), employee payroll tax
+    through the payroll calculator alone, the wealth tax, and the estate tax.
+    The worker's rate (`_plus_employee_payroll`) is the income-tax rate plus
+    the employee payroll-tax rate. The income-tax and worker rates are reported
+    for every priced dollar in `PRICED_DOLLARS`, the wealth-tax and estate-tax
+    rates for each balance-sheet column, and the estate tax also for a dollar
+    of the taxable estate itself (`ESTATE_BASE_RATE`).
 
     The keys are the rate names without a law side on the front, such as
     `mtr_kg_lt` and `mtr_wealth_tax_on_value.equities`. `under_law` puts the
@@ -344,14 +349,29 @@ def taxes_and_rates(
         jnp.zeros_like(jnp.asarray(records["filing_status"], dtype=float)),
     )
 
-    taxes, gradients = individual_income_tax.taxes_and_derivatives(
+    taxes, income_tax_gradients = individual_income_tax.taxes_and_derivatives(
         with_estate_base_dollar,
         law,
         estate_params,
-        {price.ending: price.from_results for price in PRICES},
+        {"": individual_income_tax.net_income_tax_from_results},
         input_names=_MOVED_COLUMNS,
         double_run=double_run,
     )
+    income_tax_gradient = income_tax_gradients[""]
+    employee_payroll_gradient = individual_income_tax.derivative(
+        records,
+        law,
+        outcome=individual_income_tax.employee_payroll_tax,
+        input_names=_MOVED_COLUMNS,
+        double_run=double_run,
+    )
+    gradients = {
+        "": income_tax_gradient,
+        "_plus_employee_payroll": {
+            column: income_tax_gradient[column] + employee_payroll_gradient[column]
+            for column in _MOVED_COLUMNS
+        },
+    }
 
     priced: dict[str, Array] = {}
     for rate in PRICED_DOLLAR_RATES:

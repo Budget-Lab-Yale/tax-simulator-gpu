@@ -519,3 +519,47 @@ def test_pricing_the_estate_tax_without_the_measurement_bridge_is_refused(
     law = law_for(compiled_baseline, [1])
     with pytest.raises(ValueError, match="estate measurement bridge"):
         marginal_rates.marginal_rates(synthetic_records([1]), law, None)
+
+
+def test_worker_rate_matches_combined_outcome_when_refundable_child_credit_reads_payroll(
+    compiled_baseline,
+):
+    """Splitting employee payroll tax out of the full-chain backward pass gives
+    the same worker marginal rate even when the refundable child tax credit
+    uses the employee payroll-tax cap (three or more qualifying children)."""
+    law = law_for(compiled_baseline, [2])
+    records = synthetic_records(
+        [2],
+        wages_base1=22_000.0,
+        sole_prop1=3_000.0,
+        n_dep=3,
+        n_dep_eitc=3,
+        dep_age1=4.0,
+        dep_age2=7.0,
+        dep_age3=10.0,
+        dep_ssn1=1,
+        dep_ssn2=1,
+        dep_ssn3=1,
+        dep_ctc1=1,
+        dep_ctc2=1,
+        dep_ctc3=1,
+    )
+    stored = marginal_rates.marginal_rates(records, law, ESTATE_MEASUREMENT)
+    direct = individual_income_tax.derivative(
+        records,
+        law,
+        outcome=individual_income_tax.income_tax_plus_employee_payroll,
+        input_names=("wages_base1", "sole_prop1", "part_active", "part_se1", "txbl_int"),
+    )
+    for column in ("wages_base1", "sole_prop1", "txbl_int"):
+        np.testing.assert_allclose(
+            np.asarray(stored[f"mtr_{column}_plus_employee_payroll"]),
+            np.asarray(direct[column]),
+            atol=1e-12,
+            err_msg=column,
+        )
+    np.testing.assert_allclose(
+        np.asarray(stored["mtr_part_active_plus_employee_payroll"]),
+        np.asarray(direct["part_active"] + direct["part_se1"]),
+        atol=1e-12,
+    )

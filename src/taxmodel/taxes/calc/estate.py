@@ -11,7 +11,7 @@ from taxmodel.frame.steps_jax import (
     sum_missing_as_zero,
 )
 from taxmodel.taxes.calc._corners import floored_at
-from taxmodel.taxes.calc._schedules import schedule_tax
+from taxmodel.taxes.calc._schedules import prepare_schedule, schedule_tax_prepared
 
 Array = jnp.ndarray
 
@@ -93,13 +93,12 @@ def calc_estate(
 
     # The schedule is evaluated at the estate base and at each unified-credit
     # exclusion; a married decedent receives the joint exclusion in either case.
-    tentative_base = schedule_tax(estate_base, law.brackets, law.rates)
-    tentative_joint_exclusion = schedule_tax(
-        2.0 * law.exemption, law.brackets, law.rates
-    )
-    tentative_no_dsue_exclusion = schedule_tax(law.exemption, law.brackets, law.rates)
-    tentative_dsue_exclusion = schedule_tax(
-        law.exemption + dsue_share * reported_gross, law.brackets, law.rates
+    schedule = prepare_schedule(law.brackets, law.rates)
+    tentative_base = schedule_tax_prepared(estate_base, schedule)
+    tentative_joint_exclusion = schedule_tax_prepared(2.0 * law.exemption, schedule)
+    tentative_no_dsue_exclusion = schedule_tax_prepared(law.exemption, schedule)
+    tentative_dsue_exclusion = schedule_tax_prepared(
+        law.exemption + dsue_share * reported_gross, schedule
     )
     liability_joint = floored_at(tentative_base - tentative_joint_exclusion, 0.0)
     liability_no_dsue = floored_at(tentative_base - tentative_no_dsue_exclusion, 0.0)

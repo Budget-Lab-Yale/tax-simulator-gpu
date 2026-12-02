@@ -10,7 +10,7 @@ import jax.numpy as jnp
 from taxmodel.behavior import balance_sheet as bs
 from taxmodel.behavior.kg.applier import CORPORATE_MARKDOWN_GAINS_COLUMN
 from taxmodel.frame.steps_jax import ESTATE_ASSET_COLS, ESTATE_DEBT_COLS
-from taxmodel.taxes.calc.payroll import PayrollLaw, calc_pr
+from taxmodel.taxes.calc.payroll import PayrollLaw, calc_employer_fica
 from taxmodel.years.corporate.paths import CORPORATE_ZERO_TOLERANCE
 from taxmodel.years.record_columns import (
     PASS_THROUGH_FLOW_COLUMNS,
@@ -432,7 +432,7 @@ def apply_employer_payroll_adjustment(
     for _ in range(EMPLOYER_PAYROLL_SOLVE_PASSES):
         for e in earners:
             trial[f"wages_base{e}"] = solved_wages[e] - tips[e] - overtime[e]
-        employer_tax = calc_pr(trial, law)
+        employer_tax = calc_employer_fica(trial, law)
         for e in earners:
             solved_wages[e] = jnp.where(
                 has_wages[e],

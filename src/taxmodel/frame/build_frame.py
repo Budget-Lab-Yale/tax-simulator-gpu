@@ -36,7 +36,7 @@ import pandas as pd
 from taxmodel.frame import steps_jax, widowhood
 from taxmodel.frame.population import PopulationSource
 from taxmodel.scenario.law_by_year import AnnualLaw, cpi_level_series
-from taxmodel.taxes.calc.payroll import calc_pr
+from taxmodel.taxes.calc.payroll import calc_employer_fica
 from taxmodel.years import income_adjustments
 
 Array = jnp.ndarray
@@ -166,7 +166,7 @@ def apply_reform_income_adjustments(
         corporate_gain_share=corporate_gain_share,
         gain_dynamics_active=gain_dynamics_active,
     )
-    baseline_payroll = calc_pr(adjusted, law.baseline_payroll)
+    baseline_payroll = calc_employer_fica(adjusted, law.baseline_payroll)
     baseline_wages1 = adjusted["wages_base1"] + adjusted["tips1"] + adjusted["ot1"]
     baseline_wages2 = adjusted["wages_base2"] + adjusted["tips2"] + adjusted["ot2"]
     return income_adjustments.apply_employer_payroll_adjustment(

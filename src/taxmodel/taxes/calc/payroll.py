@@ -6,7 +6,12 @@ from dataclasses import dataclass
 import jax.numpy as jnp
 
 from taxmodel.taxes.calc._corners import floored_at
-from taxmodel.taxes.calc._schedules import schedule_tax, stacked_tax_exclusive
+from taxmodel.taxes.calc._schedules import (
+    prepare_schedule,
+    schedule_tax,
+    schedule_tax_prepared,
+    stacked_tax_exclusive_prepared,
+)
 
 Array = jnp.ndarray
 
@@ -61,26 +66,61 @@ def _added_up(
     return total
 
 
+def _gross_wages_by_earner(
+    records: Mapping[str, Array], law: PayrollLaw
+) -> tuple[dict[int, Array], dict[int, Array]]:
+    """Each earner's W-2 wages and payroll-taxable gross wages.
+
+    Each earner's W-2 wages are base pay plus tips plus overtime. Payroll-tax
+    exemptions remove qualifying tips and FLSA overtime, while employer
+    retirement contributions remain in the wage base.
+    """
+    wages = {
+        earner: (
+            records[f"wages_base{earner}"]
+            + records[f"tips{earner}"]
+            + records[f"ot{earner}"]
+        )
+        for earner in EARNERS
+    }
+    gross_wages = {
+        earner: (
+            wages[earner]
+            + records[f"trad_contr_er{earner}"]
+            - records[f"tips{earner}"] * law.tips_exempt
+            - records[f"ot{earner}"] * law.ot_exempt
+        )
+        for earner in EARNERS
+    }
+    return wages, gross_wages
+
+
+def calc_employer_fica(
+    records: Mapping[str, Array], law: PayrollLaw
+) -> dict[str, Array]:
+    """Return each earner's employer FICA liability (OASDI plus HI)."""
+    _, gross_wages_of = _gross_wages_by_earner(records, law)
+    fica: dict[tuple[int, str, str], Array] = {}
+    for tax in TAXES:
+        schedule = prepare_schedule(
+            getattr(law, f"{tax}_er_brackets"),
+            getattr(law, f"{tax}_er_rates"),
+        )
+        for earner in EARNERS:
+            fica[earner, tax, "er"] = schedule_tax_prepared(
+                gross_wages_of[earner], schedule
+            )
+    return {
+        "liab_fica_er1": _added_up((fica,), sides=("er",), earners=(1,)),
+        "liab_fica_er2": _added_up((fica,), sides=("er",), earners=(2,)),
+    }
+
+
 def calc_pr(records: Mapping[str, Array], law: PayrollLaw) -> dict[str, Array]:
     """Return FICA and SECA liabilities, split by tax, side, and earner."""
-    # Each earner's W-2 wages are that earner's base pay plus tips plus
-    # overtime. Payroll-tax exemptions then remove the qualifying tips and
-    # FLSA overtime again, while employer retirement contributions remain in
-    # the wage base.
-    wages1 = records["wages_base1"] + records["tips1"] + records["ot1"]
-    wages2 = records["wages_base2"] + records["tips2"] + records["ot2"]
-    gross_wages1 = (
-        wages1
-        + records["trad_contr_er1"]
-        - records["tips1"] * law.tips_exempt
-        - records["ot1"] * law.ot_exempt
-    )
-    gross_wages2 = (
-        wages2
-        + records["trad_contr_er2"]
-        - records["tips2"] * law.tips_exempt
-        - records["ot2"] * law.ot_exempt
-    )
+    wages_of, gross_wages_of = _gross_wages_by_earner(records, law)
+    wages1, wages2 = wages_of[1], wages_of[2]
+    gross_wages1, gross_wages2 = gross_wages_of[1], gross_wages_of[2]
     gross_wages = gross_wages1 + gross_wages2
 
     se1 = records["sole_prop1"] + records["farm1"] + records["part_se1"]
@@ -97,20 +137,21 @@ def calc_pr(records: Mapping[str, Array], law: PayrollLaw) -> dict[str, Array]:
     # Each earner owes each of the two taxes on each of the two sides: FICA on
     # wages, and SECA on self-employment earnings stacked above that earner's
     # wages so the OASDI taxable maximum is shared between the two.
-    gross_wages_of = {1: gross_wages1, 2: gross_wages2}
     txbl_se_of = {1: txbl_se1, 2: txbl_se2}
     fica: dict[tuple[int, str, str], Array] = {}
     seca: dict[tuple[int, str, str], Array] = {}
-    for earner in EARNERS:
-        for tax in TAXES:
-            for side in SIDES:
-                brackets = getattr(law, f"{tax}_{side}_brackets")
-                rates = getattr(law, f"{tax}_{side}_rates")
-                fica[earner, tax, side] = schedule_tax(
-                    gross_wages_of[earner], brackets, rates
+    for tax in TAXES:
+        for side in SIDES:
+            schedule = prepare_schedule(
+                getattr(law, f"{tax}_{side}_brackets"),
+                getattr(law, f"{tax}_{side}_rates"),
+            )
+            for earner in EARNERS:
+                fica[earner, tax, side] = schedule_tax_prepared(
+                    gross_wages_of[earner], schedule
                 )
-                seca[earner, tax, side] = stacked_tax_exclusive(
-                    txbl_se_of[earner], gross_wages_of[earner], brackets, rates
+                seca[earner, tax, side] = stacked_tax_exclusive_prepared(
+                    txbl_se_of[earner], gross_wages_of[earner], schedule
                 )
 
     # Additional Medicare tax uses combined wages and taxable self-employment

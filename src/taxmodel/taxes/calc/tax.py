@@ -7,10 +7,12 @@ import jax.numpy as jnp
 
 from taxmodel.taxes.calc._corners import capped_at, floored_at, phased_out
 from taxmodel.taxes.calc._schedules import (
-    schedule_tax,
-    stacked_tax_exclusive,
-    stacked_tax_inclusive,
-    top_bracket_only,
+    prepare_schedule,
+    schedule_tax_prepared,
+    stacked_tax_exclusive_prepared,
+    stacked_tax_inclusive_prepared,
+    top_bracket_edge,
+    top_bracket_stacked_tax,
 )
 
 Array = jnp.ndarray
@@ -92,11 +94,12 @@ def calc_tax(records: Mapping[str, Array], law: TaxLaw) -> dict[str, Array]:
         0.0,
     )
 
-    liab_pref = stacked_tax_inclusive(
+    pref_schedule = prepare_schedule(law.pref_brackets, law.pref_rates)
+    pref_top_edge = top_bracket_edge(pref_schedule)
+    liab_pref = stacked_tax_inclusive_prepared(
         taxable_adjusted_preferred_income,
         records["txbl_inc"],
-        law.pref_brackets,
-        law.pref_rates,
+        pref_schedule,
     )
     # The additional rates on long-term gains and on qualified dividends apply
     # to the part of each taxed in the top preferential bracket. Qualified
@@ -107,47 +110,46 @@ def calc_tax(records: Mapping[str, Array], law: TaxLaw) -> dict[str, Array]:
     taxable_adjusted_kg_pref = capped_at(
         adjusted_kg_pref, taxable_adjusted_preferred_income
     )
-    liab_pref = liab_pref + stacked_tax_inclusive(
+    liab_pref = liab_pref + top_bracket_stacked_tax(
         taxable_adjusted_kg_pref,
         records["txbl_inc"],
-        law.pref_brackets,
-        top_bracket_only(law.pref_rates, law.kg_top_rate_addon),
+        pref_top_edge,
+        law.kg_top_rate_addon,
     )
-    liab_pref = liab_pref + stacked_tax_inclusive(
+    liab_pref = liab_pref + top_bracket_stacked_tax(
         taxable_adjusted_preferred_income - taxable_adjusted_kg_pref,
         records["txbl_inc"] - taxable_adjusted_kg_pref,
-        law.pref_brackets,
-        top_bracket_only(law.pref_rates, law.div_top_rate_addon),
+        pref_top_edge,
+        law.div_top_rate_addon,
     )
     # Preferred income occupies the top of taxable income for the Section 1
     # worksheet; special gains then stack above ordinary income in their order.
-    # Both of these compare one law rate with another and never touch a record
-    # amount, so no household derivative passes through them. They also have to
-    # keep propagating the NaN that marks an unused bracket slot, which is how
-    # live_slots knows to switch that slot off.
+    # Both rate caps compare one law rate with another and never touch a record
+    # amount, so no household derivative passes through them.
+    ord_schedule = prepare_schedule(law.ord_brackets, law.ord_rates)
     unrecapture_rate = jnp.asarray(law.unrecapture_rate)[..., None]
     collectibles_rate = jnp.asarray(law.collectibles_rate)[..., None]
-    unrecapture_rates = jnp.minimum(law.ord_rates, unrecapture_rate)  # tie: law rates only, and the unused-slot NaN must survive
-    collectibles_rates = jnp.minimum(law.ord_rates, collectibles_rate)  # tie: law rates only, and the unused-slot NaN must survive
-    liab_1250 = stacked_tax_exclusive(
+    unrecapture_rates = jnp.minimum(ord_schedule.rates, unrecapture_rate)  # tie: law rates only
+    collectibles_rates = jnp.minimum(ord_schedule.rates, collectibles_rate)  # tie: law rates only
+    liab_1250 = stacked_tax_exclusive_prepared(
         taxable_1250,
         taxable_ordinary_income,
-        law.ord_brackets,
-        unrecapture_rates,
+        ord_schedule,
+        rates=unrecapture_rates,
     )
-    liab_collect = stacked_tax_exclusive(
+    liab_collect = stacked_tax_exclusive_prepared(
         taxable_collectibles,
         taxable_ordinary_and_1250,
-        law.ord_brackets,
-        collectibles_rates,
+        ord_schedule,
+        rates=collectibles_rates,
     )
     liab_1250 = capped_at(liab_1250, records["kg_1250"] * law.unrecapture_rate)
     liab_collect = capped_at(
         liab_collect, records["kg_collect"] * law.collectibles_rate
     )
 
-    liab_ord = schedule_tax(taxable_ordinary_income, law.ord_brackets, law.ord_rates)
-    liab_max = schedule_tax(records["txbl_inc"], law.ord_brackets, law.ord_rates)
+    liab_ord = schedule_tax_prepared(taxable_ordinary_income, ord_schedule)
+    liab_max = schedule_tax_prepared(records["txbl_inc"], ord_schedule)
     component_sum = liab_ord + liab_pref + liab_1250 + liab_collect
     # The Schedule D tax cannot exceed ordinary tax on all taxable income unless
     # the reform explicitly removes that cap; tax-at-ordinary overrides all
