@@ -13,11 +13,9 @@ import pytest
 
 from taxmodel.behavior.kg.schedule import ScheduleBundle
 from taxmodel.behavior.kg.stepper import (
-    ScheduleYear,
     cell_table_column,
     effective_mortality,
     run_stock_recurrence,
-    schedule_by_year,
     step_stock,
     turnover_this_year,
 )
@@ -48,14 +46,21 @@ def test_one_step_by_hand(baseline, schedules_carryover, aging, heirs):
     """Every flow in the first year, worked out against the fixture's numbers."""
 
     year = jax.tree.map(lambda x: x[0], baseline)
-    schedules = jax.tree.map(lambda x: x[0], schedule_by_year(schedules_carryover))
     entering = jnp.zeros(baseline.stock.shape[1])
 
+    scenario_turnover, _ = turnover_this_year(
+        entering,
+        reform_policy_by_gain_share=schedules_carryover.reform_policy_by_gain_share[0],
+        long_run_turnover_scale=schedules_carryover.long_run_turnover_scale[0],
+        retiming_turnover_shift=schedules_carryover.retiming_turnover_shift[0],
+        baseline_gain_stock=schedules_carryover.baseline_gain_stock[0],
+        baseline_asset_value=schedules_carryover.baseline_asset_value[0],
+    )
     step = step_stock(
         stock_change_entering=entering,
         baseline=year,
-        scenario_turnover=turnover_this_year(entering, schedules)[0],
-        routed_to_heirs_share=schedules.death_share_routed_to_heirs,
+        scenario_turnover=scenario_turnover,
+        routed_to_heirs_share=schedules_carryover.death_share_routed_to_heirs[0],
         conversion_inflow=jnp.zeros_like(entering),
         aging=aging,
         heirs=heirs,
@@ -253,21 +258,18 @@ def test_a_cell_holding_inherited_gain_sells_more_slowly():
     percent: inherited gain makes the heirs sell more slowly.
     """
 
-    schedules = ScheduleYear(
-        reform_policy_by_gain_share=falling_policy(1, 1)[0],
-        reform_tax_on_deferred_gain_by_gain_share=jnp.zeros((1, 11)),
-        long_run_turnover_scale=jnp.ones(1),
-        retiming_turnover_shift=jnp.zeros(1),
-        baseline_gain_stock=jnp.asarray([100.0]),
-        baseline_asset_value=jnp.asarray([1_000.0]),
-        tax_on_deferred_gain_baseline=jnp.zeros(1),
-        death_share_routed_to_heirs=jnp.zeros(1),
-        death_share_forgiven=jnp.zeros(1),
-        death_share_taxed_at_death=jnp.zeros(1),
-    )
+    schedule_year = {
+        "reform_policy_by_gain_share": falling_policy(1, 1)[0],
+        "long_run_turnover_scale": jnp.ones(1),
+        "retiming_turnover_shift": jnp.zeros(1),
+        "baseline_gain_stock": jnp.asarray([100.0]),
+        "baseline_asset_value": jnp.asarray([1_000.0]),
+    }
 
-    at_baseline, baseline_share = turnover_this_year(jnp.zeros(1), schedules)
-    inherited, inherited_share = turnover_this_year(jnp.asarray([400.0]), schedules)
+    at_baseline, baseline_share = turnover_this_year(jnp.zeros(1), **schedule_year)
+    inherited, inherited_share = turnover_this_year(
+        jnp.asarray([400.0]), **schedule_year
+    )
 
     assert float(baseline_share[0]) == pytest.approx(0.10)
     assert float(inherited_share[0]) == pytest.approx(0.50)
@@ -295,25 +297,25 @@ def test_carryover_slows_the_heirs_year_by_year():
         mortality_gain_weighted=0.5 * stock,
         charitable_bequest_share=jnp.zeros((n_years, 1)),
     )
-    by_age = jnp.zeros((1, n_years))
+    zeros = jnp.zeros((n_years, 1))
     schedules = ScheduleBundle(
-        baseline_turnover=jnp.full((1, n_years), 0.092),
-        reform_turnover=jnp.full((1, n_years), 0.092),
-        rate_factor=jnp.ones((1, n_years)),
+        baseline_turnover=jnp.full((n_years, 1), 0.092),
+        reform_turnover=jnp.full((n_years, 1), 0.092),
+        rate_factor=jnp.ones((n_years, 1)),
         reform_policy_by_gain_share=falling_policy(n_years, 1),
-        long_run_turnover_scale=jnp.ones((1, n_years)),
-        retiming_turnover_shift=by_age,
-        baseline_gain_stock=jnp.full((1, n_years), 100.0),
-        baseline_asset_value=jnp.full((1, n_years), 1_000.0),
-        value_baseline=by_age,
-        value_reform=by_age,
-        tax_on_deferred_gain_baseline=by_age,
-        tax_on_deferred_gain_reform=by_age,
+        long_run_turnover_scale=jnp.ones((n_years, 1)),
+        retiming_turnover_shift=zeros,
+        baseline_gain_stock=jnp.full((n_years, 1), 100.0),
+        baseline_asset_value=jnp.full((n_years, 1), 1_000.0),
+        value_baseline=zeros,
+        value_reform=zeros,
+        tax_on_deferred_gain_baseline=zeros,
+        tax_on_deferred_gain_reform=zeros,
         reform_tax_on_deferred_gain_by_gain_share=rising_tax(n_years, 1),
-        death_share_forgiven=by_age,
+        death_share_forgiven=zeros,
         # Carryover on everything: the heirs take the decedent's basis.
-        death_share_routed_to_heirs=jnp.ones((1, n_years)),
-        death_share_taxed_at_death=by_age,
+        death_share_routed_to_heirs=jnp.ones((n_years, 1)),
+        death_share_taxed_at_death=zeros,
         terminal_residual_baseline=jnp.asarray(0.0),
         terminal_residual_reform=jnp.asarray(0.0),
         frozen=False,
@@ -355,26 +357,26 @@ def test_reform_tax_on_a_deferred_dollar_is_read_at_the_scenario_gain_share():
         mortality_gain_weighted=0.5 * stock,
         charitable_bequest_share=jnp.zeros((n_years, 1)),
     )
-    by_age = jnp.zeros((1, n_years))
+    zeros = jnp.zeros((n_years, 1))
     tax_grid = rising_tax(n_years, 1)
     at_baseline_share = 0.10 + 0.20 * 0.10
     schedules = ScheduleBundle(
-        baseline_turnover=jnp.full((1, n_years), 0.092),
-        reform_turnover=jnp.full((1, n_years), 0.092),
-        rate_factor=jnp.ones((1, n_years)),
+        baseline_turnover=jnp.full((n_years, 1), 0.092),
+        reform_turnover=jnp.full((n_years, 1), 0.092),
+        rate_factor=jnp.ones((n_years, 1)),
         reform_policy_by_gain_share=falling_policy(n_years, 1),
-        long_run_turnover_scale=jnp.ones((1, n_years)),
-        retiming_turnover_shift=by_age,
-        baseline_gain_stock=jnp.full((1, n_years), 100.0),
-        baseline_asset_value=jnp.full((1, n_years), 1_000.0),
-        value_baseline=by_age,
-        value_reform=by_age,
-        tax_on_deferred_gain_baseline=jnp.full((1, n_years), 0.15),
-        tax_on_deferred_gain_reform=jnp.full((1, n_years), at_baseline_share),
+        long_run_turnover_scale=jnp.ones((n_years, 1)),
+        retiming_turnover_shift=zeros,
+        baseline_gain_stock=jnp.full((n_years, 1), 100.0),
+        baseline_asset_value=jnp.full((n_years, 1), 1_000.0),
+        value_baseline=zeros,
+        value_reform=zeros,
+        tax_on_deferred_gain_baseline=jnp.full((n_years, 1), 0.15),
+        tax_on_deferred_gain_reform=jnp.full((n_years, 1), at_baseline_share),
         reform_tax_on_deferred_gain_by_gain_share=tax_grid,
-        death_share_forgiven=by_age,
-        death_share_routed_to_heirs=jnp.ones((1, n_years)),
-        death_share_taxed_at_death=by_age,
+        death_share_forgiven=zeros,
+        death_share_routed_to_heirs=jnp.ones((n_years, 1)),
+        death_share_taxed_at_death=zeros,
         terminal_residual_baseline=jnp.asarray(0.0),
         terminal_residual_reform=jnp.asarray(0.0),
         frozen=False,

@@ -223,13 +223,13 @@ def test_mortality_past_the_top_code_averages_the_two_published_tables():
     0.088120 for a man and 0.068561 for a woman.
     """
     rates = life_table.mortality_above_the_top_code(years=[2029, 2030, 2031])
-    age_85 = rates[85 - life_table.FIRST_AGE_ABOVE_TOP_CODE, 1]
+    age_85 = rates[1, 85 - life_table.FIRST_AGE_ABOVE_TOP_CODE]
     assert age_85 == pytest.approx(0.5 * 0.088120 + 0.5 * 0.068561)
 
     # The oldest age the tables report is 119, and mortality rises with age
     # all the way there.
-    assert (np.diff(rates[:, 1]) > 0).all()
+    assert (np.diff(rates[1, :]) > 0).all()
     assert rates.shape == (
-        life_table.OLDEST_AGE - life_table.FIRST_AGE_ABOVE_TOP_CODE + 1,
         3,
+        life_table.OLDEST_AGE - life_table.FIRST_AGE_ABOVE_TOP_CODE + 1,
     )

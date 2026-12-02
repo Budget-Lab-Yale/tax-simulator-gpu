@@ -67,7 +67,7 @@ _WHAT_BECOMES_OF_A_DOLLAR: dict[int, tuple[float, float, float]] = {
 class DeathShares:
     """How a cell's dying gain splits three ways.
 
-    Every field is shaped [age cell, year].  The three add to one for every
+    Every field is shaped [year, age cell].  The three add to one for every
     cell that holds gain; the dollars the exclusions take are counted as
     forgiven along with the stepped-up ones.
     """

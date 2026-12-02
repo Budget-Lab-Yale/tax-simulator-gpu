@@ -80,7 +80,7 @@ class MomentScenarios:
     # Stocks, realizations and mortality by [year, age]. Shared by both legs.
     baseline_cells: BaselineCells
 
-    # Prices and stocks by [age, year] for the permanent leg, where the rate
+    # Prices and stocks by [year, age] for the permanent leg, where the rate
     # on gains is five points higher from the effective year on.
     permanent_shock: ScheduleInputs
 
@@ -119,7 +119,7 @@ def raise_the_rate_on_gains(
     """Add a flat rate increase from one year of the window onwards.
 
     ``baseline_rate`` is the cell marginal rate on realized long-term gains
-    under current law, shaped [age, year]. Every cell gets the same increase.
+    under current law, shaped [year, age]. Every cell gets the same increase.
     Because the moment divides by the average rate change the realized
     dollars saw, an even increase and a top-bracket increase give the same
     answer up to the curvature of the response.
@@ -129,7 +129,7 @@ def raise_the_rate_on_gains(
     """
 
     baseline_rate = jnp.asarray(baseline_rate)
-    year_index = jnp.arange(baseline_rate.shape[1])
+    year_index = jnp.arange(baseline_rate.shape[0])[:, None]
     return baseline_rate + jnp.where(year_index >= first_year_in_force, shock_size, 0.0)
 
 
@@ -270,7 +270,7 @@ def _realizations_by_cell(
 
 
 def _realization_weighted_rate(
-    rate_by_age_and_year: Array,
+    rate_by_year_and_age: Array,
     realizations_by_year_and_age: Array,
     year_index: int,
 ) -> Array:
@@ -282,7 +282,7 @@ def _realization_weighted_rate(
     """
 
     weights = realizations_by_year_and_age[year_index]
-    rates = rate_by_age_and_year[: weights.shape[0], year_index]
+    rates = rate_by_year_and_age[year_index, : weights.shape[0]]
     return jnp.sum(weights * rates) / jnp.sum(weights)
 
 

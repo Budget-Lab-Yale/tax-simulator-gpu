@@ -3,9 +3,8 @@
 The schedule solver's output fed into the stock recurrence, on the solver's
 five-age, four-year toy economy (``test_schedule.toy_inputs``). The baseline
 age cells the recurrence needs are built from the same inputs in
-:func:`baseline_cells_from`. The solver returns age-by-year matrices and the
-recurrence works year by age; ``stepper.schedule_by_year()`` turns one into the
-other.
+:func:`baseline_cells_from`. Both the solver and the recurrence use year-by-age
+arrays.
 """
 
 from __future__ import annotations
@@ -39,10 +38,9 @@ FLOATING_POINT_NOISE = 1e-12
 def baseline_cells_from(inputs: ScheduleInputs) -> BaselineCells:
     """The stepper's baseline cells, taken from the solver's own inputs.
 
-    The two halves describe the same cells from different sides.  The solver
-    wants age by year and takes the mortality rate a dollar of gain faces
-    ready-made; the stepper wants year by age and rebuilds that rate from the
-    numerator, so the numerator here is the rate times what the cell holds.
+    The solver takes the mortality rate a dollar of gain faces ready-made; the
+    stepper rebuilds that rate from the numerator, so the numerator here is the
+    rate times what the cell holds.
 
     The stepper's ``charitable_bequest_share`` — the share of a decedent's
     gains that goes to charity, and so is never taxed — is the solver's
@@ -50,16 +48,16 @@ def baseline_cells_from(inputs: ScheduleInputs) -> BaselineCells:
     whole estate is given away.
     """
 
-    stock = inputs.baseline_gain_stock.T
-    # The long grid's first rows are the stock's own ages.
-    mortality = inputs.gain_weighted_mortality[: inputs.n_stock_ages].T
+    stock = inputs.baseline_gain_stock
+    # The long grid's first columns are the stock's own ages.
+    mortality = inputs.gain_weighted_mortality[:, : inputs.n_stock_ages]
     return BaselineCells(
         stock=stock,
-        realizations=inputs.baseline_realizations.T,
-        turnover=inputs.baseline_turnover.T,
+        realizations=inputs.baseline_realizations,
+        turnover=inputs.baseline_turnover,
         mortality_headcount=mortality,
         mortality_gain_weighted=mortality * stock,
-        charitable_bequest_share=inputs.charity_probability.T,
+        charitable_bequest_share=inputs.charity_probability,
     )
 
 
@@ -96,7 +94,7 @@ def test_the_solved_schedule_reaches_the_cell_table_unchanged():
     ):
         np.testing.assert_array_equal(
             np.asarray(cell_table_column(result.cell_tables, column)),
-            np.asarray(solved).T,
+            np.asarray(solved),
             err_msg=f"the cell table's {column} is not the solver's own",
         )
 
@@ -104,14 +102,14 @@ def test_the_solved_schedule_reaches_the_cell_table_unchanged():
         cell_table_column(result.cell_tables, "scenario_realization_rate")
     )[0]
     np.testing.assert_allclose(
-        first_year, np.asarray(bundle.reform_turnover)[:, 0], rtol=0.0, atol=1e-15
+        first_year, np.asarray(bundle.reform_turnover)[0], rtol=0.0, atol=1e-15
     )
     scenario_tax = np.asarray(
         cell_table_column(result.cell_tables, "equivalent_tax_rate_scenario")
     )
     np.testing.assert_allclose(
         scenario_tax[0],
-        np.asarray(bundle.tax_on_deferred_gain_reform)[:, 0],
+        np.asarray(bundle.tax_on_deferred_gain_reform)[0],
         rtol=0.0,
         atol=1e-15,
     )
@@ -131,8 +129,8 @@ def test_the_solved_schedule_reaches_the_cell_table_unchanged():
     np.testing.assert_allclose(
         np.asarray(cell_table_column(result.cell_tables, "scenario_gain_share"))[0],
         np.clip(
-            np.asarray(bundle.baseline_gain_stock)[:, 0]
-            / np.asarray(bundle.baseline_asset_value)[:, 0],
+            np.asarray(bundle.baseline_gain_stock)[0]
+            / np.asarray(bundle.baseline_asset_value)[0],
             0.0,
             1.0,
         ),

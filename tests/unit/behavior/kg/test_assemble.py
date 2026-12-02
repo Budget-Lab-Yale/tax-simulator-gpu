@@ -266,11 +266,11 @@ def test_the_mortality_tail_is_a_probability_and_keeps_certain_death_certain():
     the joint share, because the selling choice works backward from it.
     """
 
-    q = np.array([[0.0, 0.02], [0.5, 0.9], [1.0, 1.0]])
+    q = np.array([[0.0, 0.5, 1.0], [0.02, 0.9, 1.0]])
     for share in (0.0, 0.3, 0.77, 1.0):
         tail = np.asarray(
             assemble.mortality_above_the_top_code_for_tax_units(q, [share, share])
         )
         assert tail.min() >= 0.0
         assert tail.max() <= 1.0
-        assert np.array_equal(tail[2], np.ones(2))
+        assert np.array_equal(tail[:, 2], np.ones(2))

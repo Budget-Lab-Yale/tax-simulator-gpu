@@ -1,10 +1,10 @@
 """The capital-gains schedule solver.
 
 A caller enters the package here.  Given age-cell aggregates, matrices of
-marginal rates by age and year, and the calibrated parameters, it returns the
+marginal rates by year and age, and the calibrated parameters, it returns the
 schedule bundle: how fast each cell sells, the factor by which the reform moves
 that pace, both policies' priced tax on a deferred dollar, and the treatment of
-gains at death.  Every field is an age-by-year array on the stock's
+gains at death.  Every 2D field is a year-by-age array on the stock's
 age grid, 18 to 80.
 
 The pace of selling is called turnover throughout: the share of the market value
@@ -64,8 +64,8 @@ NO_RESIDUAL = 0.0
 class ScheduleBundle(NamedTuple):
     """Everything the solver hands to the stock recurrence and the appliers.
 
-    Every array is ``[age, year]`` on the stock's age grid (18 to 80, with 80 a
-    pooled top-coded cell) except where said otherwise.
+    Every 2D array is ``[year, age]`` on the stock's age grid (18 to 80, with
+    80 a pooled top-coded cell) except where said otherwise.
 
     How fast each cell sells, and what moves it:
 
@@ -95,15 +95,15 @@ class ScheduleBundle(NamedTuple):
         chooses at every gain share on the solver's grid, evenly spaced from
         zero to one.
     long_run_turnover_scale
-        ``[age, year]``: the observed baseline turnover over the baseline
+        ``[year, age]``: the observed baseline turnover over the baseline
         re-solve's turnover at the baseline gain share.  Multiplying the
         reform policy by it takes the baseline fit error out.  One where the
         re-solve sells nothing.
     retiming_turnover_shift
-        ``[age, year]``: the retiming overlay's net dollars as a change in
+        ``[year, age]``: the retiming overlay's net dollars as a change in
         turnover, added on top of the long-run response.
     baseline_gain_stock, baseline_asset_value
-        ``[age, year]``: the numerator and denominator of the cell's gain
+        ``[year, age]``: the numerator and denominator of the cell's gain
         share, passed through from the inputs so the ledger can form the
         scenario gain share from the stock it is tracking.
 
@@ -224,7 +224,7 @@ def solve_schedule(inputs: ScheduleInputs, calibration: Calibration) -> Schedule
     n_extended = inputs.n_extended_ages
 
     # The selling choice reads the cell aggregates on its longer age grid,
-    # where every row past the top-coded age of 80 repeats the age-80 row.
+    # where every column past the top-coded age of 80 repeats the age-80 column.
     def extended(values: Array) -> Array:
         return extend_to_choice_grid(values, n_choice_ages=n_extended)
 
@@ -242,7 +242,7 @@ def solve_schedule(inputs: ScheduleInputs, calibration: Calibration) -> Schedule
     )
     gain_share_extended = extended(gain_share)
 
-    zeros_extended = jnp.zeros((n_extended, inputs.n_years), dtype=gain_share.dtype)
+    zeros_extended = jnp.zeros((inputs.n_years, n_extended), dtype=gain_share.dtype)
     ones_extended = jnp.ones_like(zeros_extended)
 
     saving = bellman_age.saving_profile(
@@ -323,16 +323,16 @@ def solve_schedule(inputs: ScheduleInputs, calibration: Calibration) -> Schedule
         baseline_resolve.turnover > 0.0,
         baseline_turnover_extended / chosen_baseline,
         1.0,
-    )[:n_stock, :]
+    )[:, :n_stock]
     long_run_reform_turnover = (
-        long_run_turnover_scale * reform_pass.turnover[:n_stock, :]
+        long_run_turnover_scale * reform_pass.turnover[:, :n_stock]
     )
 
     # The retiming overlay compares the law-only reform rate against the
     # baseline rate, and nothing else in the model uses the law-only rate.
     rate_change = (
         inputs.marginal_rate_reform_law_only - inputs.marginal_rate_baseline
-    )[:n_stock, :]
+    )[:, :n_stock]
     overlay = timing.build_retiming_overlay(
         baseline_realizations=inputs.baseline_realizations,
         rate_change=rate_change,
@@ -356,10 +356,12 @@ def solve_schedule(inputs: ScheduleInputs, calibration: Calibration) -> Schedule
     )
 
     # The priced tax on a deferred dollar comes out of the two selling-choice
-    # solves, one per law.  Rows past the top-coded age of 80 are dropped:
+    # solves, one per law.  Columns past the top-coded age of 80 are dropped:
     # everything downstream works on the stock's own age grid.
-    tax_on_deferred_gain_baseline = baseline_pass.marginal_tax_on_deferred_gain[:n_stock, :]
-    tax_on_deferred_gain_reform = reform_pass.marginal_tax_on_deferred_gain[:n_stock, :]
+    tax_on_deferred_gain_baseline = baseline_pass.marginal_tax_on_deferred_gain[
+        :, :n_stock
+    ]
+    tax_on_deferred_gain_reform = reform_pass.marginal_tax_on_deferred_gain[:, :n_stock]
 
     return ScheduleBundle(
         baseline_turnover=inputs.baseline_turnover,
@@ -370,8 +372,8 @@ def solve_schedule(inputs: ScheduleInputs, calibration: Calibration) -> Schedule
         retiming_turnover_shift=retiming_turnover_shift,
         baseline_gain_stock=inputs.baseline_gain_stock,
         baseline_asset_value=inputs.baseline_asset_value,
-        value_baseline=baseline_pass.value_of_gain[:n_stock, :],
-        value_reform=reform_pass.value_of_gain[:n_stock, :],
+        value_baseline=baseline_pass.value_of_gain[:, :n_stock],
+        value_reform=reform_pass.value_of_gain[:, :n_stock],
         tax_on_deferred_gain_baseline=tax_on_deferred_gain_baseline,
         tax_on_deferred_gain_reform=tax_on_deferred_gain_reform,
         reform_tax_on_deferred_gain_by_gain_share=(
@@ -418,7 +420,7 @@ def solve_frozen_schedule(inputs: ScheduleInputs) -> ScheduleBundle:
     # A policy that does not vary with the gain share: whatever share a cell
     # turns out to carry, it sells at the baseline pace.
     frozen_policy = jnp.repeat(
-        inputs.baseline_turnover.T[:, :, None], GAIN_SHARE_GRID_POINTS, axis=2
+        inputs.baseline_turnover[:, :, None], GAIN_SHARE_GRID_POINTS, axis=2
     )
 
     return ScheduleBundle(

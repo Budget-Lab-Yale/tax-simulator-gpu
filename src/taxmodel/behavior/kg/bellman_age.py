@@ -14,9 +14,9 @@ the year it is paid.
 The value of being at age a in year t with gain share g is
 
     V[t,a,g] = max over s in [0,1] of
-                 B(s) - tau[a,t] g s
-                 + beta[t] (1 + p + d[a]) (1 - m[a,t]) V[t+1,a+1,g']
-                 + beta[t] m[a,t] W[t+1,a,(1 - s) g]
+                 B(s) - tau[t,a] g s
+                 + beta[t] (1 + p + d[a]) (1 - m[t,a]) V[t+1,a+1,g']
+                 + beta[t] m[t,a] W[t+1,a,(1 - s) g]
 
 where B is the nontax benefit of selling (liquidity, consumption,
 rebalancing), p is the yearly appreciation rate of assets, d[a] is net new
@@ -35,13 +35,13 @@ appreciation. With c the share of the estate that goes to charity and f, r
 and x the shares of a decedent's gain that are stepped up, carried to heirs
 at the decedent's basis, and deemed realized and taxed:
 
-    W[t+1,a,gd] = - (1 - c) x tau[a,t] gd
+    W[t+1,a,gd] = - (1 - c) x tau[t,a] gd
                   + (1 - c) (1 + p) sum_h w[h|a] [
                         (f + x) V[t+1,h,p/(1+p)]
                         + r V[t+1,h,(gd+p)/(1+p)] ]
 
 A death during year t is priced under year t's law: the tax rate, the three
-shares and the charity share are all read from year t's column. The heirs'
+shares and the charity share are all read from year t's row. The heirs'
 value is next year's and is discounted by beta.
 
 The share that goes to charity leaves the dynasty and is worth nothing to the
@@ -64,14 +64,14 @@ solved as a stationary problem on that normalized value.
 
 The two passes
 --------------
-The baseline pass fits desired turnover s0[a,t], the turnover a household
+The baseline pass fits desired turnover s0[t,a], the turnover a household
 would choose with no tax and no continuation value, so that a household at
 the cell's baseline gain share chooses the cell's baseline turnover. Baseline
 selling is then matched by construction and carries no information about the
 elasticity. The reform pass holds s0 fixed and solves the same problem under
 reform law.
 
-Ages run from 18 to 119. Rows past the top-coded age 80 come in already
+Ages run from 18 to 119. Columns past the top-coded age 80 come in already
 extended: life-table mortality, every other input repeated from the age-80
 cell. A household that survives age 119 has no continuation.
 """
@@ -116,8 +116,8 @@ DENOMINATOR_FLOOR = 1e-300
 class AgeGainInputs(NamedTuple):
     """One law's inputs to the selling choice.
 
-    Arrays are ``[n_extended_ages, n_years]`` on the long age grid, 18 to 119,
-    unless stated otherwise. Rows past age 80 repeat the age-80 cell except
+    Arrays are ``[n_years, n_extended_ages]`` on the long age grid, 18 to 119,
+    unless stated otherwise. Columns past age 80 repeat the age-80 cell except
     mortality, which is the life table.
 
     mortality
@@ -166,7 +166,7 @@ class AgeGainInputs(NamedTuple):
 
 
 class AgeGainSolution(NamedTuple):
-    """One pass of the selling choice, every matrix ``[n_extended_ages, n_years]``.
+    """One pass of the selling choice, every 2D matrix ``[n_years, n_extended_ages]``.
 
     turnover
         The share of assets the cell sells, read at its baseline gain share.
@@ -209,22 +209,6 @@ class AgeGainSolution(NamedTuple):
     terminal_desired_turnover_residual: Array
 
 
-class _YearInputs(NamedTuple):
-    """One year's column of everything a year's choice reads, one per age.
-
-    Every field is the year's own: a household that dies during the year is
-    taxed under that year's law.
-    """
-
-    tax_rate: Array
-    mortality: Array
-    death_share_forgiven: Array
-    death_share_routed_to_heirs: Array
-    death_share_taxed_at_death: Array
-    charity_probability: Array
-    discount_factor: Array
-
-
 # -----------------------------------------------------------------------------
 # The saving profile behind the transition
 # -----------------------------------------------------------------------------
@@ -248,18 +232,18 @@ def saving_profile(
 
     The fit runs over ages 18 to 80, the ages the data observes. Age 80
     repeats the value below it, and every age past the top code repeats age
-    80. Both arguments are ``[n_ages, n_years]`` and the result is
+    80. Both arguments are ``[n_years, n_ages]`` and the result is
     ``[n_ages]``. The fitted gain share is floored at a small positive value
     and saving at zero, so that the transition keeps the gain share inside
     [0, 1]; the function runs inside the compiled program and cannot raise.
     """
     gain_share = jnp.asarray(baseline_gain_share, dtype=jnp.float64)
     turnover = jnp.asarray(baseline_turnover, dtype=jnp.float64)
-    n_ages = gain_share.shape[0]
+    n_ages = gain_share.shape[1]
     n_fitted = min(n_ages, N_STOCK_AGES)
     ages = jnp.arange(n_fitted, dtype=jnp.float64)
-    observed = gain_share[:n_fitted].mean(axis=1)
-    sold = turnover[:n_fitted].mean(axis=1)
+    observed = gain_share[:, :n_fitted].mean(axis=0)
+    sold = turnover[:, :n_fitted].mean(axis=0)
     # Least-squares polynomial fit in age. Ages are scaled to [0, 1] so the
     # powers are well conditioned.
     scaled = ages / max(n_fitted - 1, 1)
@@ -329,7 +313,7 @@ def _selling_benefit(turnover: Array, desired: Array, eta: Array) -> Array:
 
 
 def _death_value(
-    gains: Array, year: _YearInputs, heir_value: Array, appreciation: float
+    gains: Array, year: AgeGainInputs, heir_value: Array, appreciation: float
 ) -> Array:
     """W: what a decedent's dollar of assets is worth, before appreciation.
 
@@ -360,7 +344,7 @@ def _death_value(
 
 
 def _death_value_slope(
-    gains: Array, year: _YearInputs, heir_value: Array, appreciation: float
+    gains: Array, year: AgeGainInputs, heir_value: Array, appreciation: float
 ) -> Array:
     """The slope of W in the gain share the decedent carries.
 
@@ -380,7 +364,7 @@ def _choose(
     gains: Array,
     desired: Array,
     eta: Array,
-    year: _YearInputs,
+    year: AgeGainInputs,
     survivor_rows: Array,
     heir_value: Array,
     saving: Array,
@@ -406,8 +390,8 @@ def _choose(
     tax_rate = year.tax_rate[:, None]
     mortality = year.mortality[:, None]
     growth = 1.0 + appreciation + saving[:, None]
-    survivor_weight = year.discount_factor * growth * (1.0 - mortality)
-    death_weight = year.discount_factor * mortality
+    survivor_weight = year.discount_factor_by_year * growth * (1.0 - mortality)
+    death_weight = year.discount_factor_by_year * mortality
     desired_by_age = desired[:, None]
 
     def next_gain_share(turnover: Array) -> Array:
@@ -479,7 +463,7 @@ def _survivor_rows(next_value: Array) -> Array:
 
 def _year_layer(
     next_value: Array,
-    year: _YearInputs,
+    year: AgeGainInputs,
     desired: Array,
     eta: Array,
     saving: Array,
@@ -510,7 +494,7 @@ def _year_layer(
 
 def _fit_desired_turnover(
     next_value: Array,
-    year: _YearInputs,
+    year: AgeGainInputs,
     gain_share: Array,
     target_turnover: Array,
     eta: Array,
@@ -564,7 +548,7 @@ def _fit_desired_turnover(
 
 
 def _terminal_year(
-    year: _YearInputs,
+    year: AgeGainInputs,
     gain_share: Array,
     target_turnover: Array,
     desired: Array | None,
@@ -654,20 +638,23 @@ def _extended_heir_operator(heir_operator: Array, n_ages: int) -> Array:
     return padded[rows]
 
 
-def _year_columns(inputs: AgeGainInputs) -> _YearInputs:
-    """Every year's column of the inputs, stacked year first for the scan."""
+_YEAR_FIELDS = (
+    "mortality",
+    "tax_rate",
+    "death_share_forgiven",
+    "death_share_routed_to_heirs",
+    "death_share_taxed_at_death",
+    "charity_probability",
+    "baseline_gain_share",
+    "baseline_turnover",
+    "discount_factor_by_year",
+)
 
-    def by_year(values: Array) -> Array:
-        return jnp.asarray(values).T
 
-    return _YearInputs(
-        tax_rate=by_year(inputs.tax_rate),
-        mortality=by_year(inputs.mortality),
-        death_share_forgiven=by_year(inputs.death_share_forgiven),
-        death_share_routed_to_heirs=by_year(inputs.death_share_routed_to_heirs),
-        death_share_taxed_at_death=by_year(inputs.death_share_taxed_at_death),
-        charity_probability=by_year(inputs.charity_probability),
-        discount_factor=jnp.asarray(inputs.discount_factor_by_year),
+def _year_slice(inputs: AgeGainInputs, index: int) -> AgeGainInputs:
+    """One year's slice of the year-varying arrays in ``inputs``."""
+    return inputs._replace(
+        **{name: jnp.asarray(getattr(inputs, name))[index] for name in _YEAR_FIELDS}
     )
 
 
@@ -733,17 +720,16 @@ def _solve_all_years(
     function is returned for the tests; the production caller reads
     :func:`solve_selling_choice`.
     """
-    n_ages, n_years = jnp.shape(inputs.mortality)
+    n_years, n_ages = jnp.shape(inputs.mortality)
     heirs = _extended_heir_operator(inputs.heir_operator, n_ages)
-    years = _year_columns(inputs)
     appreciation = float(inputs.appreciation)
     saving = jnp.asarray(inputs.saving_profile)
-    gain_share = jnp.asarray(inputs.baseline_gain_share).T
-    baseline_turnover = jnp.asarray(inputs.baseline_turnover).T
-    given = None if desired_turnover is None else jnp.asarray(desired_turnover).T
+    gain_share = jnp.asarray(inputs.baseline_gain_share)
+    baseline_turnover = jnp.asarray(inputs.baseline_turnover)
+    given = None if desired_turnover is None else jnp.asarray(desired_turnover)
 
     terminal_value, terminal_desired, residual, desired_residual = _terminal_year(
-        _year_column(years, n_years - 1),
+        _year_slice(inputs, n_years - 1),
         gain_share[n_years - 1],
         baseline_turnover[n_years - 1],
         None if given is None else given[n_years - 1],
@@ -756,13 +742,14 @@ def _solve_all_years(
     )
 
     def one_year(next_value, year_state):
-        year, this_gain_share, this_turnover, this_desired = year_state
+        year_fields, this_desired = year_state
+        year = inputs._replace(**year_fields)
         if given is None:
             desired = _fit_desired_turnover(
                 next_value,
                 year,
-                this_gain_share,
-                this_turnover,
+                year.baseline_gain_share,
+                year.baseline_turnover,
                 eta,
                 saving,
                 appreciation,
@@ -776,7 +763,7 @@ def _solve_all_years(
         )
         marginal_tax_grid = marginal_tax_on_grid(value)
         turnover, value_of_gain, marginal_tax = _readings(
-            value, policy, marginal_tax_grid, this_gain_share
+            value, policy, marginal_tax_grid, year.baseline_gain_share
         )
         return value, (
             turnover,
@@ -788,12 +775,8 @@ def _solve_all_years(
             marginal_tax_grid,
         )
 
-    scanned = (
-        years,
-        gain_share,
-        baseline_turnover,
-        jnp.zeros_like(gain_share) if given is None else given,
-    )
+    year_arrays = {name: jnp.asarray(getattr(inputs, name)) for name in _YEAR_FIELDS}
+    scanned = (year_arrays, jnp.zeros_like(gain_share) if given is None else given)
     _, (
         turnover,
         desired,
@@ -804,10 +787,10 @@ def _solve_all_years(
         marginal_tax_grid,
     ) = lax.scan(one_year, terminal_value, scanned, reverse=True)
     return (
-        turnover.T,
-        desired.T,
-        value_of_gain.T,
-        marginal_tax.T,
+        turnover,
+        desired,
+        value_of_gain,
+        marginal_tax,
         policy,
         marginal_tax_grid,
         residual,
@@ -815,11 +798,6 @@ def _solve_all_years(
         value,
         terminal_desired,
     )
-
-
-def _year_column(year_inputs: _YearInputs, index: int) -> _YearInputs:
-    """One year's column out of the stacked year-first inputs."""
-    return _YearInputs(*(field[index] for field in year_inputs))
 
 
 def solve_selling_choice(

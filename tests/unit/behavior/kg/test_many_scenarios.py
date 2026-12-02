@@ -203,7 +203,7 @@ def solve_all_at_once(macro_root: Path, *, frozen: bool):
     cells = many_scenarios.scenario_cells(shared, laws)
 
     no_prices = dict.fromkeys(
-        whole_model.PRICE_NAMES, jnp.zeros((prepass.KG_N_AGES, len(YEARS)))
+        whole_model.PRICE_NAMES, jnp.zeros((len(YEARS), prepass.KG_N_AGES))
     )
     stacked_prices = jax.tree.map(
         lambda *leaves: jnp.stack(leaves),

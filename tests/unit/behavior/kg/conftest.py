@@ -36,18 +36,12 @@ def _by_year(row):
     return jnp.tile(jnp.asarray(row, dtype=jnp.float64), (N_YEARS, 1))
 
 
-def _by_age(row):
-    """The same, laid out the way the schedule solver returns it, [age, year]."""
-
-    return jnp.tile(jnp.asarray(row, dtype=jnp.float64)[:, None], (1, N_YEARS))
-
-
-# One number per age, year and point of the gain-share grid; the fixtures use a
+# One number per year, age and point of the gain-share grid; the fixtures use a
 # short grid because their policies do not vary along it.
 GRID_POINTS = 11
 
 
-def flat_policy(turnover_by_age_and_year):
+def flat_policy(turnover_by_year_and_age):
     """A policy that sells at the given pace whatever gain share a cell carries.
 
     Shaped ``[year, age, gain-share grid point]``, as the bundle carries it.
@@ -56,7 +50,7 @@ def flat_policy(turnover_by_age_and_year):
     """
 
     return jnp.repeat(
-        jnp.asarray(turnover_by_age_and_year).T[:, :, None], GRID_POINTS, axis=2
+        jnp.asarray(turnover_by_year_and_age)[:, :, None], GRID_POINTS, axis=2
     )
 
 
@@ -86,8 +80,8 @@ def make_schedules(
     the gain stock and asset value that set the share it is read at.
     """
 
-    unused = jnp.zeros((N_AGES, N_YEARS))
-    ones = jnp.ones((N_AGES, N_YEARS))
+    unused = jnp.zeros((N_YEARS, N_AGES))
+    ones = jnp.ones((N_YEARS, N_AGES))
     if reform_policy_by_gain_share is None:
         reform_policy_by_gain_share = flat_policy(reform_turnover)
     return ScheduleBundle(
@@ -152,12 +146,12 @@ def schedules_carryover(baseline) -> ScheduleBundle:
     """
 
     return make_schedules(
-        reform_turnover=0.8 * baseline.turnover.T,
-        tax_on_deferred_gain_baseline=_by_age([0.15] * N_AGES),
-        tax_on_deferred_gain_reform=_by_age([0.20] * N_AGES),
-        death_share_routed_to_heirs=_by_age([0.5] * N_AGES),
-        death_share_forgiven=_by_age([0.5] * N_AGES),
-        death_share_taxed_at_death=jnp.zeros((N_AGES, N_YEARS)),
+        reform_turnover=0.8 * baseline.turnover,
+        tax_on_deferred_gain_baseline=_by_year([0.15] * N_AGES),
+        tax_on_deferred_gain_reform=_by_year([0.20] * N_AGES),
+        death_share_routed_to_heirs=_by_year([0.5] * N_AGES),
+        death_share_forgiven=_by_year([0.5] * N_AGES),
+        death_share_taxed_at_death=jnp.zeros((N_YEARS, N_AGES)),
     )
 
 

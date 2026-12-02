@@ -42,7 +42,7 @@ Array = jnp.ndarray
 class RetimingOverlay(NamedTuple):
     """Where the moveable realizations sit before and after retiming.
 
-    Both are dollars of realizations, shaped ``[age, year]``.
+    Both are dollars of realizations, shaped ``[year, age]``.
 
     moveable_baseline
         The timeable share of each cell-year's baseline realizations, sitting
@@ -86,9 +86,9 @@ def build_retiming_overlay(
     Parameters
     ----------
     baseline_realizations
-        ``[age, year]`` dollars of long-term gains realized under baseline law.
+        ``[year, age]`` dollars of long-term gains realized under baseline law.
     rate_change
-        ``[age, year]`` reform law-only marginal rate minus baseline marginal
+        ``[year, age]`` reform law-only marginal rate minus baseline marginal
         rate.  Exactly zero everywhere in a run where law does not change, so
         the overlay moves nothing there.
     timeable_share
@@ -107,19 +107,19 @@ def build_retiming_overlay(
             net_shift=jnp.zeros_like(moveable_baseline),
         )
 
-    n_ages, n_years = baseline_realizations.shape
+    n_years, n_ages = baseline_realizations.shape
     offsets = _window_offsets(timing_window)
 
     # Years outside the simulation are not candidates.  Padding with positive
     # infinity keeps them from ever being the cheapest.
     padded = jnp.pad(
         rate_change,
-        ((0, 0), (timing_window, timing_window)),
+        ((timing_window, timing_window), (0, 0)),
         constant_values=jnp.inf,
     )
     candidates = jnp.stack(
         [
-            padded[:, timing_window + d : timing_window + d + n_years]
+            padded[timing_window + d : timing_window + d + n_years, :]
             for d in offsets
         ],
         axis=0,
@@ -144,13 +144,13 @@ def build_retiming_overlay(
     share_that_moves = jnp.where(chosen_offset == 0, 0.0, share_that_moves)
     moved = moveable_baseline * share_that_moves
 
-    ages = jnp.arange(n_ages)[:, None]
-    years = jnp.arange(n_years)[None, :]
+    years = jnp.arange(n_years)[:, None]
+    ages = jnp.arange(n_ages)[None, :]
     moveable_reform = (
         jnp.zeros_like(moveable_baseline)
-        .at[ages, years]
+        .at[years, ages]
         .add(moveable_baseline - moved)
-        .at[ages, years + chosen_offset]
+        .at[years + chosen_offset, ages]
         .add(moved)
     )
 

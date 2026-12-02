@@ -77,15 +77,15 @@ def test_the_cell_rate_comes_back_as_the_rate_that_went_in():
 
     prices = current_law_prices(rate_exports_at(CURRENT_LAW_RATE_ON_GAINS))
 
-    # [cell, year], on the model's own grid.
-    assert prices["baseline"].shape == (prepass.KG_N_AGES, len(YEARS))
+    # [year, age], on the model's own grid.
+    assert prices["baseline"].shape == (len(YEARS), prepass.KG_N_AGES)
     holds_something = np.asarray(
         prepass.marginal_rate_cell_sums(
             prepass.cell_weights_from_records(households()),
             jnp.full(households()["weight"].shape[0], CURRENT_LAW_RATE_ON_GAINS),
         ).holdings
     )
-    measured = np.asarray(prices["baseline"])[:, 0]
+    measured = np.asarray(prices["baseline"])[0]
     np.testing.assert_allclose(
         measured[holds_something > 0.0], CURRENT_LAW_RATE_ON_GAINS
     )
@@ -130,7 +130,7 @@ def test_the_economy_it_builds_is_one_where_reform_law_is_current_law(macro_root
         scenarios.permanent_shock.marginal_rate_reform
         - scenarios.permanent_shock.marginal_rate_baseline
     )
-    assert rise[:, kg_moments.EFFECTIVE_YEAR_OFFSET - 1].max() == 0.0
+    assert rise[kg_moments.EFFECTIVE_YEAR_OFFSET - 1].max() == 0.0
     np.testing.assert_allclose(
-        rise[:, kg_moments.EFFECTIVE_YEAR_OFFSET], targets.PERMANENT_SHOCK_SIZE
+        rise[kg_moments.EFFECTIVE_YEAR_OFFSET], targets.PERMANENT_SHOCK_SIZE
     )

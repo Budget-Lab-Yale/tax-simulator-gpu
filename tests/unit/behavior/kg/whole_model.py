@@ -86,10 +86,10 @@ def cell_prices(
     baseline_rate_on_gains: float,
     reform_rate_on_gains: float,
 ) -> dict[str, Array]:
-    """Cell prices that are the same in every cell and every year, [cell, year]."""
+    """Cell prices that are the same in every year and every cell, [year, age]."""
 
     def everywhere(value: float) -> Array:
-        return jnp.full((n_cells, n_years), value)
+        return jnp.full((n_years, n_cells), value)
 
     return {
         "baseline": everywhere(baseline_rate_on_gains),
@@ -147,7 +147,7 @@ def run_one_scenario(
     laws = stack_lanes([law])
     cells = many_scenarios.scenario_cells(shared, laws, n_ages=n_cells)
     if frozen or prices is None:
-        prices = dict.fromkeys(PRICE_NAMES, jnp.zeros((n_cells, n_years)))
+        prices = dict.fromkeys(PRICE_NAMES, jnp.zeros((n_years, n_cells)))
     stacked_prices = stack_lanes([scenario_prices(prices, calibration)])
     solved = many_scenarios.solve_schedules_for_scenarios(
         shared,
