@@ -1,24 +1,24 @@
-"""The staleness check for the gains model's calibrated numbers.
+"""Staleness checks for the capital-gains model's calibrated parameters.
 
-Three things can have changed since the calibrate command last ran: the
-declared targets, the upstream data vintages, or the gains model's source
-code. The check reports each in one sentence.
+Three things can change since the calibrate command last ran: the declared
+targets, the upstream data vintages, or the gains model's source code. Each
+finding is reported in one plain sentence.
 
-The targets and the commit are read from the record of the last fit in the
-derived-internals file. The data vintages are read from the calibration file a
-run reads, where each of the two numbers records the Tax-Data and
-Macro-Projections vintages it was fitted under. Other upstream interfaces do
-not enter the fit and are not checked.
+All calibration metadata is read from the realization file a run binds (by
+default ``config/calibrations/kg/realization.yaml``): each fitted parameter
+records the Tax-Data and Macro-Projections vintages it was fitted under, and
+the top-level ``derivation`` block records the targets and git commit from
+the solve. Other upstream interfaces do not enter the fit and are not checked.
 
-A changed target or data vintage stops the run, because the model would not
-reproduce the targets the run declares. The fix is to re-run
-`taxmodel-calibrate`; the `--accept-stale-calibration` flag lets the run go
-ahead anyway. Changed code only warns, since a git diff cannot tell a comment
-edit from a change to the selling choice.
+A changed target or data vintage stops the run because the model will not
+reproduce the targets the run declares. Re-running ``taxmodel-calibrate``
+clears the stop; ``--accept-stale-calibration`` lets the run proceed anyway.
+Changed source code produces a warning rather than a stop, because a git diff
+cannot distinguish a comment edit from a model change.
 
-The code check asks git what changed under the gains model's source folder
-between the commit recorded at derivation and HEAD. Uncommitted edits are
-outside this check; the run manifest records a dirty tree.
+The code check runs ``git diff`` on the gains model's source folder between
+the recorded commit and HEAD. Uncommitted edits are outside this check and
+are recorded in the run manifest instead.
 """
 
 from __future__ import annotations
@@ -29,14 +29,17 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from ..config.staleness import StalenessReport
-from . import paths
+from . import files
 from . import targets as target_definitions
-from .derived import DerivedInternals, DerivedInternalsError, read_derived_internals
-from .realization_file import RealizationFileError, read_realization_entries
+from .files import (
+    DerivationRecord,
+    RealizationCalibration,
+    RealizationFileError,
+    read_realization_file,
+)
 from .targets import KgDynamicsTargets, TargetsError
 
-# Two declared numbers count as equal when they agree this closely, so that
-# a value written to yaml and read back does not look like a changed target.
+# Tolerance for comparing two target values after a YAML round trip.
 SAME_NUMBER = 1e-12
 
 
@@ -45,12 +48,11 @@ def _readable(name: str) -> str:
 
 
 def _target_sentences(
-    internals: DerivedInternals,
+    derivation: DerivationRecord,
     declared: KgDynamicsTargets,
 ) -> list[str]:
-    """Sentences for declared targets that differ from the fitted ones."""
-
-    was = internals.derivation.targets
+    """Report declared targets that differ from the targets recorded at calibration."""
+    was = derivation.targets
     now = declared.as_record()
     sentences = []
 
@@ -59,15 +61,17 @@ def _target_sentences(
             sentences.append(
                 f"The gains model's calibrated numbers were derived without a "
                 f"{_readable(name)} target, but this run declares one, of "
-                f"{value_now:g}. Re-run the calibrate command to fit it."
+                f"{value_now:g}. Re-run {files.REDERIVE_COMMAND} to fit it."
             )
             continue
         value_then = was[name]
-        if not math.isclose(value_then, value_now, rel_tol=SAME_NUMBER, abs_tol=SAME_NUMBER):
+        if not math.isclose(
+            value_then, value_now, rel_tol=SAME_NUMBER, abs_tol=SAME_NUMBER
+        ):
             sentences.append(
                 f"This run declares a {_readable(name)} of {value_now:g}, but "
                 f"the gains model's calibrated numbers were fit to "
-                f"{value_then:g}. Until the calibrate command is re-run the "
+                f"{value_then:g}. Until {files.REDERIVE_COMMAND} is re-run the "
                 "model will not reproduce the target this run declares."
             )
 
@@ -82,62 +86,46 @@ def _target_sentences(
     return sentences
 
 
-def _realization_file_sentences(
-    realization_path: Path,
+def _vintage_sentences(
+    calibration: RealizationCalibration,
+    file_name: str,
     data_vintages: Mapping[str, str],
 ) -> list[str]:
-    """Sentences for a fitted number in the realization file that was fitted
-    under other data vintages.
-
-    These are the two numbers a run reads. Each carries the vintages its fit
-    ran under; a run on other vintages is reporting a number that was not
-    fitted to its data.
-    """
-
-    try:
-        entries = read_realization_entries(realization_path)
-    except RealizationFileError as problem:
-        return [
-            (
-                "This run reads the capital-gains model's two calibrated "
-                f"numbers, but their record could not be read: {problem}"
-            )
-        ]
-
+    """Report fitted parameters whose recorded data vintages differ from this run's."""
     sentences = []
-    for entry in entries:
+    for entry in calibration.entries:
         for name, vintage_then in entry.derived_under.items():
             vintage_now = data_vintages.get(name)
             if vintage_now is None:
                 sentences.append(
-                    f"The {_readable(entry.name)} in {realization_path.name} was fitted against a "
+                    f"The {_readable(entry.name)} in {file_name} was fitted against a "
                     f"{_readable(name)} vintage ({vintage_then}) that this run "
                     "does not use."
                 )
             elif str(vintage_now) != str(vintage_then):
                 sentences.append(
                     f"This run uses {_readable(name)} vintage {vintage_now}, "
-                    f"but the {_readable(entry.name)} in {realization_path.name} "
+                    f"but the {_readable(entry.name)} in {file_name} "
                     f"({entry.value:g}) was fitted against vintage {vintage_then}."
                 )
     return sentences
 
 
 def _code_sentences(
-    internals: DerivedInternals,
+    derivation: DerivationRecord,
     repo_root: Path,
     source_folder: str,
 ) -> list[str]:
-    """A sentence if the gains model's source has changed since the fit."""
-
-    commit = internals.derivation.git_commit
+    """Report whether the gains model's source code has changed since the fit."""
+    commit = derivation.git_commit
     if not commit or not str(commit).strip():
-        no_commit_recorded = (
-            "The gains model's calibration record does not say which commit "
-            "it was derived at, so whether the gains-model code has changed "
-            "since cannot be checked."
-        )
-        return [no_commit_recorded]
+        return [
+            (
+                "The gains model's calibration record does not say which commit "
+                "it was derived at, so whether the gains-model code has changed "
+                "since cannot be checked."
+            )
+        ]
 
     commit = str(commit).strip()
     try:
@@ -156,22 +144,24 @@ def _code_sentences(
             check=False,
         )
     except OSError as problem:
-        git_would_not_run = (
-            "The gains model's code could not be compared against the commit "
-            f"it was calibrated at ({commit[:12]}): git would not run "
-            f"({problem})."
-        )
-        return [git_would_not_run]
+        return [
+            (
+                "The gains model's code could not be compared against the commit "
+                f"it was calibrated at ({commit[:12]}): git would not run "
+                f"({problem})."
+            )
+        ]
 
     if finished.returncode != 0:
         detail = finished.stderr.strip().splitlines()
         reason = detail[0] if detail else "git gave no reason"
-        git_refused = (
-            "The gains model's code could not be compared against the commit "
-            f"it was calibrated at ({commit[:12]}): {reason}. That commit may "
-            "no longer be in this repository."
-        )
-        return [git_refused]
+        return [
+            (
+                "The gains model's code could not be compared against the commit "
+                f"it was calibrated at ({commit[:12]}): {reason}. That commit may "
+                "no longer be in this repository."
+            )
+        ]
 
     changed = [line.strip() for line in finished.stdout.splitlines() if line.strip()]
     if not changed:
@@ -189,13 +179,12 @@ def _code_sentences(
 
 
 def uses_the_gains_machinery(behavior: Mapping[str, object]) -> bool:
-    """Whether this run reads the gains model's calibrated numbers.
+    """Return whether a resolved behavior leg enables the capital-gains model.
 
-    A behavior leg may say `kg_dynamics: none`, in which case the run skips
-    the gains model and its calibration is not checked.
+    A leg with ``kg_dynamics: none`` disables the gains model and skips its
+    calibration check.
     """
-
-    section = behavior.get(paths.KG_DYNAMICS_SECTION)
+    section = behavior.get(files.KG_DYNAMICS_SECTION)
     if section is None:
         return False
     if isinstance(section, str):
@@ -203,9 +192,7 @@ def uses_the_gains_machinery(behavior: Mapping[str, object]) -> bool:
     return bool(section)
 
 
-# Printed above the findings when a run stops on a stale calibration. The
-# report's `stops` hold changed targets or data vintages; its `warnings`
-# hold changed gains-model code.
+# Printed above the findings when a run stops on a stale calibration.
 GAINS_STALENESS_EXPLANATION = (
     "STALE CAPITAL-GAINS CALIBRATION\n\n"
     "This run declares targets or reads data vintages that the gains\n"
@@ -224,36 +211,28 @@ def check_for_run(
     *,
     repo_root: Path | str | None = None,
 ) -> StalenessReport:
-    """The staleness check for one run, from its resolved configuration.
+    """Check the capital-gains calibration for one scenario's behavior leg.
 
-    Run planning calls this as it resolves a scenario's behavior leg. The
-    check only reports; the caller decides whether to stop by calling
-    ``raise_if_stopping``, so a multi-scenario runscript can collect every
-    finding first.
-
-    A run whose behavior leg does not bind the gains machinery is not checked.
+    This function collects findings and returns them without raising, so a
+    multi-scenario runscript can gather every finding before calling
+    ``raise_if_stopping``. A run that does not bind the gains machinery is not
+    checked.
     """
-
     found = StalenessReport(explanation=GAINS_STALENESS_EXPLANATION)
     if not uses_the_gains_machinery(behavior):
         return found
 
-    internals_path = paths.file_named_by_behavior(
-        behavior, paths.DERIVED_INTERNALS_KEY, paths.DEFAULT_DERIVED_INTERNALS_FILE
-    )
-    realization_path = paths.file_named_by_behavior(
-        behavior, paths.REALIZATION_KEY, paths.DEFAULT_REALIZATION_FILE
+    realization_path = files.file_named_by_behavior(
+        behavior, files.REALIZATION_KEY, files.DEFAULT_REALIZATION_FILE
     )
     targets_path = target_definitions.targets_path_from_behavior(behavior)
 
-    # A calibration record that cannot be read stops the run, because whether
-    # the numbers match this run's targets is then unknown.
     try:
-        internals = read_derived_internals(internals_path)
-    except DerivedInternalsError as problem:
+        calibration = read_realization_file(realization_path)
+    except RealizationFileError as problem:
         found.stops.append(
-            "This run uses the capital-gains machinery, but the record of "
-            f"its calibration could not be read: {problem}"
+            "This run uses the capital-gains machinery, but its calibration "
+            f"file could not be read: {problem}"
         )
         return found
 
@@ -268,9 +247,11 @@ def check_for_run(
         return found
 
     root = Path(repo_root) if repo_root is not None else Path.cwd()
-    found.stops.extend(_target_sentences(internals, declared))
-    found.stops.extend(_realization_file_sentences(realization_path, data_vintages))
+    found.stops.extend(_target_sentences(calibration.derivation, declared))
+    found.stops.extend(
+        _vintage_sentences(calibration, realization_path.name, data_vintages)
+    )
     found.warnings.extend(
-        _code_sentences(internals, root, paths.GAINS_MODEL_SOURCE_FOLDER)
+        _code_sentences(calibration.derivation, root, files.GAINS_MODEL_SOURCE_FOLDER)
     )
     return found

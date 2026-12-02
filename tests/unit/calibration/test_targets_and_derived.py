@@ -1,29 +1,27 @@
-"""The targets file a person writes, and the record of the solve the calibrate
-command writes."""
+"""Tests for the declared targets file and the consolidated realization file."""
 
 from __future__ import annotations
 
 import pytest
 import yaml
 
-from taxmodel.calibration import derived, paths, targets
+from taxmodel.behavior.gains import settings as gains_settings
+from taxmodel.calibration import cli, files, targets
+
+VINTAGES = {"tax_data": "2026070814", "macro_projections": "2026110912"}
 
 
 def test_the_targets_file_holds_the_declared_values_and_their_sources():
-    declared = targets.read_targets(paths.DEFAULT_TARGETS_FILE)
+    declared = targets.read_targets(files.DEFAULT_TARGETS_FILE)
 
     assert declared.permanent_realization_elasticity.value == pytest.approx(-0.6)
     assert declared.transitory_realization_elasticity.value == pytest.approx(1.2)
-    # Each target carries one line saying whose judgment it is.
     assert declared.permanent_realization_elasticity.source.strip()
     assert declared.transitory_realization_elasticity.source.strip()
 
 
 def test_the_declared_targets_convert_to_semi_elasticities():
-    """As semi-elasticities the two targets are -2.5210 and +5.04."""
-
-    # A declared elasticity divided by the top rate is the semi-elasticity
-    # the simulation measures.
+    """As semi-elasticities the two targets are -2.5210 and +5.042."""
     assert -0.6 / targets.TOP_RATE_DIVISOR == pytest.approx(-2.5210, abs=1e-4)
     assert 1.2 / targets.TOP_RATE_DIVISOR == pytest.approx(5.042, abs=1e-3)
 
@@ -32,8 +30,8 @@ def test_a_target_without_a_source_is_refused():
     with pytest.raises(targets.TargetsError, match="no source line"):
         targets.targets_from_mapping(
             {
-                paths.PERMANENT_TARGET: {"value": -0.6},
-                paths.TRANSITORY_TARGET: {"value": 1.2, "source": "someone, today"},
+                files.PERMANENT_TARGET: {"value": -0.6},
+                files.TRANSITORY_TARGET: {"value": 1.2, "source": "someone, today"},
             }
         )
 
@@ -42,8 +40,8 @@ def test_a_target_the_gains_model_does_not_have_is_refused():
     with pytest.raises(targets.TargetsError, match="does not have"):
         targets.targets_from_mapping(
             {
-                paths.PERMANENT_TARGET: {"value": -0.6, "source": "a judgment"},
-                paths.TRANSITORY_TARGET: {"value": 1.2, "source": "a judgment"},
+                files.PERMANENT_TARGET: {"value": -0.6, "source": "a judgment"},
+                files.TRANSITORY_TARGET: {"value": 1.2, "source": "a judgment"},
                 "medium_run_realization_elasticity": {
                     "value": 0.1,
                     "source": "a judgment",
@@ -54,85 +52,138 @@ def test_a_target_the_gains_model_does_not_have_is_refused():
 
 def test_a_behavior_leg_can_point_at_its_own_beliefs():
     """A scenario may declare different targets and calibrate to them."""
-
     own = targets.targets_path_from_behavior(
-        {paths.KG_DYNAMICS_SECTION: {paths.TARGETS_KEY: "config/elsewhere.yaml"}}
+        {files.KG_DYNAMICS_SECTION: {files.TARGETS_KEY: "config/elsewhere.yaml"}}
     )
     assert str(own) == "config/elsewhere.yaml"
 
-    # A leg that switches the gains machinery off, or says nothing about
-    # targets, falls back to the one shared belief.
-    assert targets.targets_path_from_behavior(
-        {paths.KG_DYNAMICS_SECTION: "none"}
-    ) == paths.DEFAULT_TARGETS_FILE
-
-
-def a_record(tmp_path):
-    return derived.DerivedInternals(
-        derived_from=str(paths.DEFAULT_TARGETS_FILE),
-        achieved_moments={
-            paths.PERMANENT_TARGET: -0.5999,
-            paths.TRANSITORY_TARGET: 1.2001,
-        },
-        derivation=derived.DerivationRecord(
-            targets={paths.PERMANENT_TARGET: -0.6, paths.TRANSITORY_TARGET: 1.2},
-            git_commit="0b00c9c0000000000000000000000000000000aa",
-            date="2026-08-04",
-            notes="Newton's method converged in 3 steps.",
-        ),
+    # A leg that disables the gains machinery falls back to the default targets file.
+    assert (
+        targets.targets_path_from_behavior({files.KG_DYNAMICS_SECTION: "none"})
+        == files.DEFAULT_TARGETS_FILE
     )
 
 
-def test_the_derived_internals_survive_a_round_trip(tmp_path):
-    path = tmp_path / "derived_internals.yaml"
-    written = a_record(tmp_path)
-    derived.write_derived_internals(path, written)
-    read_back = derived.read_derived_internals(path)
+def a_derivation() -> files.DerivationRecord:
+    return files.DerivationRecord(
+        derived_from=str(files.DEFAULT_TARGETS_FILE),
+        targets={files.PERMANENT_TARGET: -0.6, files.TRANSITORY_TARGET: 1.2},
+        achieved_moments={
+            files.PERMANENT_TARGET: -0.5999,
+            files.TRANSITORY_TARGET: 1.2001,
+        },
+        git_commit="0b00c9c0000000000000000000000000000000aa",
+        date="2026-08-04",
+        notes="Newton's method converged in 3 steps.",
+    )
 
-    assert read_back == written
+
+def test_realization_file_survives_a_round_trip(tmp_path):
+    path = tmp_path / "realization.yaml"
+    derivation = a_derivation()
+    files.write_realization_file(
+        path,
+        elasticity=5.51,
+        timeable_share=0.26,
+        data_vintages=VINTAGES,
+        derivation=derivation,
+    )
+
+    read_back = files.read_realization_file(path)
+
+    assert read_back.elasticity == files.RealizationEntry(
+        name="eta",
+        value=5.51,
+        derived_under=VINTAGES,
+        set="2026-08-04",
+    )
+    assert read_back.timeable_share == files.RealizationEntry(
+        name="timeable_share",
+        value=0.26,
+        derived_under=VINTAGES,
+        set="2026-08-04",
+    )
+    assert read_back.derivation == derivation
 
 
-def test_the_file_tells_a_human_not_to_edit_it(tmp_path):
-    path = tmp_path / "derived_internals.yaml"
-    derived.write_derived_internals(path, a_record(tmp_path))
+def test_realization_file_records_derivation_once_and_keeps_per_entry_vintages(tmp_path):
+    path = tmp_path / "realization.yaml"
+    files.write_realization_file(
+        path,
+        elasticity=5.51,
+        timeable_share=0.26,
+        data_vintages=VINTAGES,
+        derivation=a_derivation(),
+    )
     text = path.read_text()
 
-    assert "WRITTEN BY THE MACHINE" in text
-    assert "No human edits this file" in text
-    # And it is still ordinary yaml underneath the header.
+    assert "Generated file -- written by the calibrate command" in text
     body = yaml.safe_load(text)
-    assert body["derivation"]["targets"][paths.PERMANENT_TARGET] == pytest.approx(-0.6)
+    assert body["eta"]["derived_under"] == VINTAGES
+    assert body["timeable_share"]["derived_under"] == VINTAGES
+    assert "fitted_at" not in body["eta"]
+    assert "fitted_at" not in body["timeable_share"]
+    assert body["derivation"]["targets"][files.PERMANENT_TARGET] == pytest.approx(-0.6)
+    assert body["derivation"]["achieved_moments"][
+        files.TRANSITORY_TARGET
+    ] == pytest.approx(1.2001)
 
 
-def test_the_record_does_not_hold_the_fitted_numbers(tmp_path):
-    """The fitted numbers and their data vintages are in the calibration file
-    a run reads, not here."""
-    path = tmp_path / "derived_internals.yaml"
-    derived.write_derived_internals(path, a_record(tmp_path))
-    body = yaml.safe_load(path.read_text())
-
-    assert paths.REALIZATION_ELASTICITY not in body
-    assert paths.TIMEABLE_SHARE not in body
-    assert "data_vintages" not in body["derivation"]
-
-
-def test_a_record_that_still_holds_the_fitted_numbers_is_read(tmp_path):
-    path = tmp_path / "derived_internals.yaml"
-    derived.write_derived_internals(path, a_record(tmp_path))
-    body = yaml.safe_load(path.read_text())
-    body[paths.REALIZATION_ELASTICITY] = 5.49
-    body[paths.TIMEABLE_SHARE] = 0.26
-    body["derivation"]["data_vintages"] = {"value_added_tax_model": "2024050121"}
-    path.write_text(yaml.safe_dump(body))
-
-    assert derived.read_derived_internals(path) == a_record(tmp_path)
-
-
-def test_internals_without_a_derivation_record_are_refused(tmp_path):
-    path = tmp_path / "derived_internals.yaml"
-    path.write_text(
-        yaml.safe_dump({"derived_from": str(paths.DEFAULT_TARGETS_FILE)})
+def test_realization_file_is_readable_by_gains_settings(tmp_path):
+    path = tmp_path / "realization.yaml"
+    files.write_realization_file(
+        path,
+        elasticity=5.51,
+        timeable_share=0.26,
+        data_vintages=VINTAGES,
+        derivation=a_derivation(),
     )
 
-    with pytest.raises(derived.DerivedInternalsError, match="no derivation record"):
-        derived.read_derived_internals(path)
+    loaded = gains_settings.read_fitted_calibration(path)
+    assert loaded.elasticity == pytest.approx(5.51)
+    assert loaded.timeable_share == pytest.approx(0.26)
+
+    # The committed realization file is valid under both readers.
+    committed = files.read_realization_file(files.DEFAULT_REALIZATION_FILE)
+    committed_settings = gains_settings.read_fitted_calibration(
+        files.DEFAULT_REALIZATION_FILE
+    )
+    assert committed_settings.elasticity == pytest.approx(committed.elasticity.value)
+    assert committed_settings.timeable_share == pytest.approx(
+        committed.timeable_share.value
+    )
+
+
+def test_realization_file_without_derivation_record_is_refused(tmp_path):
+    path = tmp_path / "realization.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "eta": {"value": 5.5, "derived_under": VINTAGES},
+                "timeable_share": {"value": 0.25, "derived_under": VINTAGES},
+            }
+        )
+    )
+
+    with pytest.raises(files.RealizationFileError, match="no derivation record"):
+        files.read_realization_file(path)
+
+
+def test_realization_file_without_required_vintages_is_refused(tmp_path):
+    path = tmp_path / "realization.yaml"
+    with pytest.raises(files.RealizationFileError, match="macro_projections"):
+        files.write_realization_file(
+            path,
+            elasticity=5.5,
+            timeable_share=0.25,
+            data_vintages={"tax_data": "2026070814"},
+            derivation=a_derivation(),
+        )
+
+
+def test_cli_writes_only_realization_file():
+    parser = cli.build_parser()
+    args = parser.parse_args([])
+    assert args.realization_file == files.DEFAULT_REALIZATION_FILE
+    assert not hasattr(args, "output")
+    assert cli.main(["--dry-run"]) == 0

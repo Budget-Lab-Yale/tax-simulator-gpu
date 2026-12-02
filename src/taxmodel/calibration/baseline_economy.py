@@ -14,7 +14,7 @@ The population is not repriced under a shocked statute; the approximation is
 described at ``kg_moments.raise_the_rate_on_gains``.
 
 The two fitted numbers are not read here. The frozen pass is handed
-placeholders and neither calibration file is opened. The baseline run
+placeholders and the calibration file is not opened. The baseline run
 binds the gains machinery and no other behavior, so the calibration is
 conditioned on nothing outside it.
 """

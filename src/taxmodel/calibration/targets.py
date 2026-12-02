@@ -4,8 +4,8 @@ definitions that turn them into quantities the model measures.
 A person supplies the targets in economic units: how much realizations
 respond to the tax rate on gains, in the long run and in the year a change is
 announced. The calibrate command solves for the internal parameters that
-reproduce them and writes those to the file :mod:`taxmodel.calibration.derived`
-manages.
+reproduce them and writes those to the realization calibration file managed
+by :mod:`taxmodel.calibration.files`.
 
 A targets file holds two entries, each a number and one line naming its
 source. The moment definitions are constants at the top of this module, not
@@ -37,7 +37,7 @@ from typing import Any
 
 import yaml
 
-from . import paths
+from . import files
 
 # The top statutory rate on long-term capital gains: 20 percent plus the
 # 3.8 percent net investment income tax. Converts between a declared
@@ -62,8 +62,8 @@ ANNOUNCEMENT_SHOCK_SIZE = 0.02
 
 # The order the two moments and the two parameters appear in throughout
 # this package.
-MOMENT_NAMES = (paths.PERMANENT_TARGET, paths.TRANSITORY_TARGET)
-PARAMETER_NAMES = (paths.REALIZATION_ELASTICITY, paths.TIMEABLE_SHARE)
+MOMENT_NAMES = (files.PERMANENT_TARGET, files.TRANSITORY_TARGET)
+PARAMETER_NAMES = (files.REALIZATION_ELASTICITY, files.TIMEABLE_SHARE)
 
 
 class TargetsError(Exception):
@@ -99,10 +99,10 @@ class KgDynamicsTargets:
         the fitted numbers stale.
         """
         return {
-            paths.PERMANENT_TARGET: float(
+            files.PERMANENT_TARGET: float(
                 self.permanent_realization_elasticity.value
             ),
-            paths.TRANSITORY_TARGET: float(
+            files.TRANSITORY_TARGET: float(
                 self.transitory_realization_elasticity.value
             ),
         }
@@ -115,7 +115,7 @@ def targets_from_mapping(body: Any, *, where: str = "the targets block") -> KgDy
         raise TargetsError(f"{where} should be a mapping of target names to entries")
 
     entries = {}
-    for name in (paths.PERMANENT_TARGET, paths.TRANSITORY_TARGET):
+    for name in (files.PERMANENT_TARGET, files.TRANSITORY_TARGET):
         entry = body.get(name)
         if entry is None:
             raise TargetsError(f"{where} does not declare {name}")
@@ -140,7 +140,7 @@ def targets_from_mapping(body: Any, *, where: str = "the targets block") -> KgDy
             ) from problem
         entries[name] = DeclaredTarget(value=value, source=str(source).strip())
 
-    unknown = sorted(set(body) - {paths.PERMANENT_TARGET, paths.TRANSITORY_TARGET})
+    unknown = sorted(set(body) - {files.PERMANENT_TARGET, files.TRANSITORY_TARGET})
     if unknown:
         raise TargetsError(
             f"{where} declares targets the gains model does not have: "
@@ -148,8 +148,8 @@ def targets_from_mapping(body: Any, *, where: str = "the targets block") -> KgDy
         )
 
     return KgDynamicsTargets(
-        permanent_realization_elasticity=entries[paths.PERMANENT_TARGET],
-        transitory_realization_elasticity=entries[paths.TRANSITORY_TARGET],
+        permanent_realization_elasticity=entries[files.PERMANENT_TARGET],
+        transitory_realization_elasticity=entries[files.TRANSITORY_TARGET],
     )
 
 
@@ -171,7 +171,7 @@ def targets_path_from_behavior(behavior: dict[str, Any]) -> Path:
     targets file, the shared default applies.
     """
 
-    return paths.file_named_by_behavior(
-        behavior, paths.TARGETS_KEY, paths.DEFAULT_TARGETS_FILE
+    return files.file_named_by_behavior(
+        behavior, files.TARGETS_KEY, files.DEFAULT_TARGETS_FILE
     )
 
