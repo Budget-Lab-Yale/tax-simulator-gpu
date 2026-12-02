@@ -1,16 +1,17 @@
 """Binding every projection year of a scenario's law.
 
-A scenario's law arrives as the law compiler's output: one value per parameter
-per law year, plus the wide law table with one row per year and filing status.
-:class:`AnnualLaw` is one year's law. :class:`BoundLawSeries` is every
-projection year of it, stacked on a leading year axis for the compiled
-program and also held year by year for host-side reads. The frame builder
-that reads the bound law each year is in `frame/build_frame.py`.
+A scenario's law arrives as the law compiler's arrays, indexed by year, filing
+status, and bracket slot. :class:`AnnualLaw` is one year's law.
+:class:`BoundLawSeries` is every projection year of it, stacked on a leading
+year axis for the compiled program and also held year by year for host-side
+reads. The frame builder that reads the bound law each year is in
+`frame/build_frame.py`.
 
 An annual law carries three things. The bound calculator law is what the tax
-calculators read. The wide law table's columns for the year are read by the
-frame steps; `law/batch.FRAME_LAW_COLUMNS_READ_BY_NAME` lists them. Baseline
-payroll law is what the employer-payroll wage adjustment is measured against.
+calculators read. The frame columns are the ten scalar law parameters listed in
+`law/batch.FRAME_LAW_COLUMNS`, read by frame steps and behavior modules.
+Baseline payroll law is what the employer-payroll wage adjustment is measured
+against.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import pandas as pd
 from jax.tree_util import register_dataclass
 
 from taxmodel.frame import steps_jax
+from taxmodel.law.batch import FRAME_LAW_COLUMNS, OPTIONAL_FRAME_LAW_COLUMNS
 from taxmodel.taxes import law_for_calculators
 from taxmodel.taxes.calc.payroll import PayrollLaw
 
@@ -102,10 +104,11 @@ class AnnualLaw:
     """One year's law: what the calculators read, and what the frame steps join.
 
     ``calculator`` is the bound law object every calculator takes.
-    ``frame_columns`` is the same year of the wide law table, one entry per law
-    column, four rows in filing-status order. ``baseline_payroll`` is baseline
-    payroll law, which the employer-payroll wage adjustment measures against;
-    on a baseline law object it is that same law.
+    ``frame_columns`` holds the scalar law parameters read by frame steps and
+    behavior modules (`law/batch.FRAME_LAW_COLUMNS`), four rows per parameter
+    in filing-status order. ``baseline_payroll`` is baseline payroll law, which
+    the employer-payroll wage adjustment measures against; on a baseline law
+    object it is that same law.
 
     Everything here is held per filing status, not per household, and
     ``for_records`` is what gives each household its own status's values. The
@@ -152,46 +155,71 @@ register_dataclass(
 
 
 def annual_frame_law_columns_for_years(
-    law_table: pd.DataFrame, years: Sequence[int]
+    values: Mapping[str, np.ndarray],
+    law_years: Sequence[int],
+    years: Sequence[int],
 ) -> dict[str, np.ndarray]:
-    """Every requested year of the wide law table, years on a leading axis.
+    """Read the frame law columns for every requested year directly from compiled values.
 
-    Each column comes over as its four rows in filing-status order for every
-    year, shaped [year, filing status]; ``steps_jax.join_law`` gathers from
-    that array once the year is picked. A column whose four values are the
-    same is four copies of one number, and every law presents the same shapes
-    for that reason. Each column is read out of the table once for the whole
-    projection rather than once per year, which is only possible because a
-    year's row does not depend on any other year's: the law compiler has
-    already worked out each year's value.
+    Each column in `FRAME_LAW_COLUMNS` is a scalar law parameter returned with
+    shape `[year, filing_status]`. `steps_jax.join_law` gathers from each
+    four-element filing-status vector once a year is selected.
+
+    Every column except `filing.repeal_hoh` must be present in `values`; when
+    `filing.repeal_hoh` is absent from a minimal synthetic law, it defaults to
+    zero (head-of-household status not repealed). Any column with values in
+    slots beyond slot 0 is refused because frame steps and behavior modules
+    expect a single scalar value per filing status.
     """
+    year_axis = [int(year) for year in law_years]
     wanted = [int(year) for year in years]
-    expected = list(range(1, steps_jax.N_FILING_STATUSES + 1))
-    table_years = law_table["year"].to_numpy()
-    filing_statuses = law_table["filing_status"].to_numpy()
+    missing_years = [year for year in wanted if year not in year_axis]
+    if missing_years:
+        raise ValueError(
+            f"compiled law does not cover requested years {missing_years}"
+        )
+    rows = np.asarray([year_axis.index(year) for year in wanted], dtype=np.intp)
 
-    # Which rows of the table this projection reads, in year order and within a
-    # year in filing-status order, which is the order `steps_jax.join_law`
-    # gathers with.
-    reading_order: list[int] = []
-    for year in wanted:
-        in_year = np.flatnonzero(table_years == year)
-        in_year = in_year[np.argsort(filing_statuses[in_year], kind="stable")]
-        found = [int(status) for status in filing_statuses[in_year]]
-        if found != expected:
-            raise ValueError(
-                f"the {year} law table covers filing statuses {found}, expected "
-                f"{expected}"
+    missing_columns = [
+        name
+        for name in FRAME_LAW_COLUMNS
+        if name not in OPTIONAL_FRAME_LAW_COLUMNS and name not in values
+    ]
+    if missing_columns:
+        raise ValueError(
+            "compiled law is missing required frame law columns: "
+            + ", ".join(missing_columns)
+        )
+
+    columns: dict[str, np.ndarray] = {}
+    for name in FRAME_LAW_COLUMNS:
+        if name not in values:
+            columns[name] = np.zeros(
+                (len(wanted), steps_jax.N_FILING_STATUSES), dtype=np.float64
             )
-        reading_order.extend(int(row) for row in in_year)
-    rows = np.asarray(reading_order)
-
-    shape = (len(wanted), steps_jax.N_FILING_STATUSES)
-    return {
-        name: law_table[name].to_numpy(dtype=np.float64)[rows].reshape(shape)
-        for name in law_table.columns
-        if name not in ("year", "filing_status")
-    }
+            continue
+        array = np.asarray(values[name], dtype=np.float64)
+        if array.ndim != 3:
+            raise ValueError(
+                f"compiled law field '{name}' has {array.ndim} dimensions, "
+                "expected 3 [year, filing_status, slot]"
+            )
+        if array.shape[1] != steps_jax.N_FILING_STATUSES:
+            raise ValueError(
+                f"compiled law field '{name}' has {array.shape[1]} filing statuses, "
+                f"expected {steps_jax.N_FILING_STATUSES}"
+            )
+        if array.shape[2] < 1:
+            raise ValueError(f"compiled law field '{name}' has no bracket slots")
+        block = array[rows]
+        if block.shape[2] > 1 and np.any(~np.isnan(block[:, :, 1:])):
+            raise ValueError(
+                f"frame law column '{name}' has values in more than one bracket "
+                "slot; frame steps and behavior modules expect one scalar value "
+                "per filing status"
+            )
+        columns[name] = np.array(block[:, :, 0], dtype=np.float64, copy=True)
+    return columns
 
 
 @dataclass(frozen=True)
@@ -212,7 +240,6 @@ class BoundLawSeries:
 def bind_annual_laws(
     values: Mapping[str, np.ndarray],
     law_years: Sequence[int],
-    law_table: pd.DataFrame,
     years: Sequence[int],
     baseline_values: Mapping[str, np.ndarray] | None = None,
     baseline_law_years: Sequence[int] | None = None,
@@ -230,7 +257,7 @@ def bind_annual_laws(
     """
     wanted = [int(year) for year in years]
     parameters = law_for_calculators.resolve_years(values, law_years, wanted)
-    frame_columns = annual_frame_law_columns_for_years(law_table, wanted)
+    frame_columns = annual_frame_law_columns_for_years(values, law_years, wanted)
     if baseline_values is None or baseline_values is values:
         baseline_parameters = parameters
     else:

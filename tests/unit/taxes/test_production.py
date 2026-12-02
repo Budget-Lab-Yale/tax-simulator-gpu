@@ -43,25 +43,32 @@ def test_the_estate_bridge_gives_the_calculator_and_the_frame_what_each_needs():
     assert (np.diff(bounds) > 0).all()
 
 
-def test_the_wide_law_table_is_what_the_frame_join_expects(scenario):
-    law = scenario.law_table
-    # One row per year and filing status, keyed the way the frame joins.
-    assert len(law) == len(list(YEARS)) * 4
-    assert set(law["filing_status"]) == {1, 2, 3, 4}
-    # Schedule columns carry a trailing slot number.
-    assert "ord.rates1" in law.columns
-    assert "item.mort_bal_limit_years3" in law.columns
-    # A single-valued parameter carries no number.
-    assert "std.value" in law.columns
+def test_the_frame_law_columns_match_the_compiled_arrays(scenario):
+    from taxmodel.law.batch import FRAME_LAW_COLUMNS
+
+    columns = law_by_year.annual_frame_law_columns_for_years(
+        scenario.values, scenario.years, scenario.years
+    )
+    assert tuple(columns) == FRAME_LAW_COLUMNS
+    for name, array in columns.items():
+        assert array.shape == (len(list(YEARS)), steps_jax.N_FILING_STATUSES)
+        np.testing.assert_array_equal(array, scenario.values[name][:, :, 0])
 
 
-def test_the_scenario_carries_the_law_in_both_shapes_for_the_same_years(scenario):
+def test_the_scenario_carries_the_compiled_law_for_the_requested_years(scenario):
     assert scenario.years == tuple(YEARS)
-    # The 2027 single-filer standard deduction, read off the compiled arrays
-    # and off the wide table, is the same number.
+    header, rows = scenario.compiled_law.to_frame()
+    assert len(rows) == len(list(YEARS)) * 4
+    # Schedule columns carry a trailing slot number; single-valued parameters do not.
+    assert "ord.rates1" in header
+    assert "item.mort_bal_limit_years3" in header
+    assert "std.value" in header
+    # The 2027 single-filer standard deduction matches between compiled arrays and to_frame().
     from_arrays = scenario.values["std.value"][scenario.years.index(YEAR), 0, 0]
-    row = scenario.law_table.query("year == @YEAR and filing_status == 1")
-    assert float(row["std.value"].iloc[0]) == pytest.approx(float(from_arrays))
+    std_index = header.index("std.value")
+    matching = [row for row in rows if row[0] == YEAR and row[1] == 1]
+    assert len(matching) == 1
+    assert float(matching[0][std_index]) == pytest.approx(float(from_arrays))
 
 
 def test_the_index_table_covers_the_run_years(scenario):

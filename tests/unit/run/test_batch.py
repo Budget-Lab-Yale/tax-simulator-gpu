@@ -66,6 +66,12 @@ def test_batch_writes_one_row_per_record(tmp_path):
     assert manifest["law_year"] == YEAR
     assert manifest["records"] == 2
     assert manifest["missing_values_in_outputs"] == {}
+    law_values = manifest["law_values_by_filing_status"]
+    assert list(law_values) == list(batch.MANIFEST_LAW_VALUES)
+    for values in law_values.values():
+        assert len(values) == 4
+    assert all(v > 0 for v in law_values["std.value"])
+    assert all(v > 0 for v in law_values["ctc.value_young1"])
 
 
 def test_batch_refuses_records_missing_a_column(tmp_path):
@@ -74,3 +80,31 @@ def test_batch_refuses_records_missing_a_column(tmp_path):
     with pytest.raises(ValueError, match="lacks columns"):
         batch.main(["--records", str(source), "--year", str(YEAR),
                     "--out", str(tmp_path / "taxes.parquet")])
+
+
+def test_manifest_law_values_read_all_five_keys_from_bound_calculator_law():
+    """All five manifest keys come off the bound calculator law with exact filing-status values."""
+    from taxmodel.scenario import law_by_year, provenance
+    from tests.conftest import CONFIG_ROOT, INDEX_TABLE
+
+    scenario = provenance.load_scenario([YEAR], CONFIG_ROOT, INDEX_TABLE)
+    annual = law_by_year.bind_annual_laws(scenario.values, scenario.years, [YEAR]).by_year[0]
+    got = batch.manifest_law_values(annual.calculator)
+
+    assert list(got) == [
+        "std.value",
+        "item.salt_limit",
+        "ctc.need_ssn",
+        "ctc.value_young1",
+        "amt.exempt",
+    ]
+    expected_fields = {
+        "std.value": "std.value",
+        "item.salt_limit": "item.salt_limit",
+        "ctc.need_ssn": "ctc.need_ssn",
+        "ctc.value_young1": "ctc.value_young",
+        "amt.exempt": "amt.exempt",
+    }
+    for key, compiled_field in expected_fields.items():
+        expected = [float(v) for v in scenario.values[compiled_field][0, :, 0]]
+        assert got[key] == expected

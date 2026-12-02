@@ -178,7 +178,6 @@ def bind_baseline_laws(
     return law_by_year.bind_annual_laws(
         baseline_scenario.values,
         baseline_scenario.years,
-        baseline_scenario.law_table,
         years,
     )
 
@@ -215,7 +214,6 @@ def stacked_annual_laws(
         reform_laws = law_by_year.bind_annual_laws(
             scenario.values,
             scenario.years,
-            scenario.law_table,
             years,
             baseline_scenario.values,
             baseline_scenario.years,
