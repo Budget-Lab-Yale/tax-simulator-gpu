@@ -305,6 +305,37 @@ def test_dividend_rate_addon_with_gains_stacked_above_the_dividends():
         [0.0],
     )
 
+def test_gains_rate_addon_with_infinite_top_threshold_charges_nothing():
+    """An Inf top preferential bracket charges zero add-on tax, not the bracket below."""
+    inf_top = TaxLaw(
+        **{
+            **THREE_BRACKET_LAW.__dict__,
+            "pref_brackets": jnp.array([0.0, 20_000.0, jnp.inf, jnp.nan]),
+            "pref_rates": jnp.array([0.0, 0.15, 0.20, jnp.nan]),
+            "kg_top_rate_addon": jnp.array(ADDON),
+            "div_top_rate_addon": jnp.array(ADDON),
+        }
+    )
+    records = {
+        "txbl_inc": jnp.array([100_000.0]),
+        "div_pref": jnp.array([30_000.0]),
+        "kg_pref": jnp.array([40_000.0]),
+        "kg_1250": jnp.array([0.0]),
+        "kg_collect": jnp.array([0.0]),
+    }
+    no_addon = TaxLaw(
+        **{
+            **inf_top.__dict__,
+            "kg_top_rate_addon": jnp.array(0.0),
+            "div_top_rate_addon": jnp.array(0.0),
+        }
+    )
+    np.testing.assert_allclose(
+        calc_tax(records, inf_top)["liab_pref"],
+        calc_tax(records, no_addon)["liab_pref"],
+    )
+
+
 # A schedule padded with NaN slots is integrated over its live brackets only.
 def test_schedule_tolerates_nan_padded_slots():
     padded = TaxLaw(

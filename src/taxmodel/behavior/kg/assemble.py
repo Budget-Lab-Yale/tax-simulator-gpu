@@ -164,10 +164,12 @@ def schedule_inputs_for_run(
 ) -> ScheduleInputs:
     """Assemble the schedule solver's inputs from the population cells and prices.
 
-    Every 2D input and output is shaped year by age. Inputs read by the selling
-    choice are stretched onto the longer age grid through age 119, repeating
-    age 80's value except for mortality, which comes from the Social Security
-    life tables (``inputs.extend_to_choice_grid``).
+    Every year-varying 2D array is shaped year by age; the two square operators
+    (aging and heirs) are shaped age by age. Mortality and the three marginal
+    tax rates are stretched onto the longer age grid through age 119 here
+    (``inputs.extend_to_choice_grid``), using Social Security life tables for
+    mortality past age 80 and repeating age 80's value for tax rates. Charity,
+    turnover, and death shares are stretched later in ``solve_schedule``.
 
     ``mortality_above_top_code`` is shaped [year, age 81 through 119], on the
     tax-unit convention (:func:`mortality_above_the_top_code_for_tax_units`).

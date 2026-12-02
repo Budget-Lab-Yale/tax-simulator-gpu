@@ -8,7 +8,7 @@ reads. The frame builder that reads the bound law each year is in
 `frame/build_frame.py`.
 
 An annual law carries three things. The bound calculator law is what the tax
-calculators read. The frame columns are the ten scalar law parameters listed in
+calculators read. The frame columns are the scalar law parameters listed in
 `law/batch.FRAME_LAW_COLUMNS`, read by frame steps and behavior modules.
 Baseline payroll law is what the employer-payroll wage adjustment is measured
 against.
@@ -159,7 +159,7 @@ def annual_frame_law_columns_for_years(
     law_years: Sequence[int],
     years: Sequence[int],
 ) -> dict[str, np.ndarray]:
-    """Read the frame law columns for every requested year directly from compiled values.
+    """Read the frame law columns for every requested year from compiled values.
 
     Each column in `FRAME_LAW_COLUMNS` is a scalar law parameter returned with
     shape `[year, filing_status]`. `steps_jax.join_law` gathers from each

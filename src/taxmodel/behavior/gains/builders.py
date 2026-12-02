@@ -303,7 +303,7 @@ def frozen_gains_builder_for(spec: GainsChainSpec):
     first-order world (without the corporate markdown of share prices) and
     true for the mechanical worlds (with it).
 
-    Memoized on ``spec`` so scenarios with identical settings receive the same
+    Cached on ``spec`` so scenarios with identical settings receive the same
     function object and share one compiled program.
     """
 
@@ -342,7 +342,7 @@ def behavioral_gains_builder_for(spec: GainsChainSpec):
     """The conventional world's behavior step: gains applier plus response margins.
 
     The applier reads the behavioral cell table, followed by
-    ``spec.response_families`` in the fixed chain order. Memoized on ``spec``
+    ``spec.response_families`` in the fixed chain order. Cached on ``spec``
     so scenarios with identical settings receive the same function object and
     share one compiled program.
     """

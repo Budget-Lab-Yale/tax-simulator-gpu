@@ -10,8 +10,7 @@ The reference path below is the old code, moved here whole: ``bind_annual_law``
 binds each year on its own and ``bind_year_by_year`` stacks the years with
 ``stacking.stack_lanes``. It lives in this test file rather than in the model so
 that the model has one way of doing this and the test still has something to
-compare against. Two other tests borrow the one-year functions from here for
-the same reason.
+compare against.
 
 This runs on the repository's own configuration tree — baseline law and the
 `tests/top_rate_396` reform, over the full 2026-2055 window a production run

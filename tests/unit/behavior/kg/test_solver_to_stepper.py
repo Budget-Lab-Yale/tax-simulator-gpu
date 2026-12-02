@@ -3,8 +3,7 @@
 The schedule solver's output fed into the stock recurrence, on the solver's
 five-age, four-year toy economy (``test_schedule.toy_inputs``). The baseline
 age cells the recurrence needs are built from the same inputs in
-:func:`baseline_cells_from`. Both the solver and the recurrence use year-by-age
-arrays.
+:func:`baseline_cells_from`. All year-varying arrays are shaped year by age.
 """
 
 from __future__ import annotations

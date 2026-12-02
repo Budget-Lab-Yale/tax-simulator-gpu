@@ -133,9 +133,9 @@ class Price:
 
     `outcome` is the price as a calculation of its own, and `from_results` is
     the same price read off a finished run of the calculators.
-    `individual_income_tax.taxes_and_derivatives` takes the second form: it
-    runs the calculators once and carries a derivative backwards through that
-    one run for each price.
+    `taxes_and_rates` uses `individual_income_tax.taxes_and_derivatives` for
+    the income-tax price and adds the payroll-calculator derivative for the
+    worker's combined price.
     """
 
     ending: str
@@ -349,15 +349,16 @@ def taxes_and_rates(
         jnp.zeros_like(jnp.asarray(records["filing_status"], dtype=float)),
     )
 
+    income_tax_price, worker_price = PRICES
     taxes, income_tax_gradients = individual_income_tax.taxes_and_derivatives(
         with_estate_base_dollar,
         law,
         estate_params,
-        {"": individual_income_tax.net_income_tax_from_results},
+        {income_tax_price.ending: income_tax_price.from_results},
         input_names=_MOVED_COLUMNS,
         double_run=double_run,
     )
-    income_tax_gradient = income_tax_gradients[""]
+    income_tax_gradient = income_tax_gradients[income_tax_price.ending]
     employee_payroll_gradient = individual_income_tax.derivative(
         records,
         law,
@@ -366,8 +367,8 @@ def taxes_and_rates(
         double_run=double_run,
     )
     gradients = {
-        "": income_tax_gradient,
-        "_plus_employee_payroll": {
+        income_tax_price.ending: income_tax_gradient,
+        worker_price.ending: {
             column: income_tax_gradient[column] + employee_payroll_gradient[column]
             for column in _MOVED_COLUMNS
         },
@@ -422,9 +423,8 @@ def priced_rate_names() -> tuple[str, ...]:
     because a behavior module is handed the reform's rates and the baseline's
     rates as two separate dictionaries with the same keys.
 
-    A behavior module's manifest declares which of these it reads.
-    `run/plan.check_behavior_legs` checks the declaration against this list
-    before a run starts.
+    Unit tests in `tests/unit/behavior/test_loader.py` check that every
+    marginal rate read by the behavior chain appears in this list.
     """
     return PRICED_DOLLAR_RATE_NAMES + BALANCE_SHEET_RATE_NAMES
 

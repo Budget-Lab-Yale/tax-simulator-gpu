@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import time
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -58,7 +59,7 @@ MANIFEST_LAW_VALUES: dict[str, tuple[str, str]] = {
 }
 
 
-def manifest_law_values(calculator) -> dict[str, list[float]]:
+def manifest_law_values(calculator: Any) -> dict[str, list[float]]:
     """Read the manifest's filing-status law values from a bound calculator law."""
     return {
         key: [

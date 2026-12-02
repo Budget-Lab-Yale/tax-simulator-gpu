@@ -638,6 +638,8 @@ def _extended_heir_operator(heir_operator: Array, n_ages: int) -> Array:
     return padded[rows]
 
 
+# Fields of AgeGainInputs whose leading axis is calendar year and that are
+# sliced year by year inside the backward scan.
 _YEAR_FIELDS = (
     "mortality",
     "tax_rate",
@@ -652,7 +654,12 @@ _YEAR_FIELDS = (
 
 
 def _year_slice(inputs: AgeGainInputs, index: int) -> AgeGainInputs:
-    """One year's slice of the year-varying arrays in ``inputs``."""
+    """One year's slice of ``inputs`` for the inner single-year functions.
+
+    Each year-varying array in ``_YEAR_FIELDS`` is reduced by one axis: the
+    year-by-age arrays become one value per age, and ``discount_factor_by_year``
+    becomes a scalar.
+    """
     return inputs._replace(
         **{name: jnp.asarray(getattr(inputs, name))[index] for name in _YEAR_FIELDS}
     )

@@ -91,7 +91,7 @@ def test_a_batch_of_one_law_is_that_law_compiled_alone(index_table):
 
 
 def test_a_batch_moves_no_law_value(index_table):
-    """Rules 1 to 4, in one statement: only the layout changes."""
+    """Compiling laws together leaves every parameter value identical to compiling alone."""
     names = [None, ESTATE_2009, WEALTH_TAX]
     batch = compile_together(names, index_table)
     for name, batched in zip(names, batch.laws, strict=True):

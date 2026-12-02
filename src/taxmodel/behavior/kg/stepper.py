@@ -53,7 +53,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import jax.numpy as jnp
 from jax import lax
@@ -184,8 +184,11 @@ def cell_table_column(stack: Array, field: str) -> Array:
     return stack[..., CELL_TABLE_FIELD_INDEX[field]]
 
 
-def effective_mortality(baseline: BaselineCells) -> Array:
+def effective_mortality(baseline: Any) -> Array:
     """The mortality rate the change in the stock of gains faces, by age cell.
+
+    ``baseline`` is a ``BaselineCells`` or ``PopulationAgeCells`` carrying
+    ``stock``, ``mortality_gain_weighted``, and ``mortality_headcount``.
 
     Averaging mortality over the people in a cell would overstate the flow of
     gains at death by about a factor of 2.7 in this data, because within an age
@@ -305,8 +308,10 @@ def _build_cell_table(
 ) -> Array:
     """Assemble one year's cell table, shaped [age, field].
 
-    Three of the columns are what the household applier spends; the rest are
-    the prices other modules read and the diagnostics the wealth output keeps.
+    ``schedules`` is a dictionary of this year's sliced fields from
+    ``ScheduleBundle``. Three of the columns are what the household applier
+    spends; the rest are the prices other modules read and the diagnostics the
+    wealth output keeps.
 
     - ``rate_factor`` scales each household's realized gains from the baseline
       pace of selling to the scenario's: scenario turnover over baseline

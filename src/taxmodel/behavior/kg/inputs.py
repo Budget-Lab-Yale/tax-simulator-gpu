@@ -2,7 +2,7 @@
 
 The schedule solver runs before any year of the stock of unrealized gains is
 stepped forward.  Its inputs are age-cell aggregates and matrices of rates by
-age and year; its output is the schedule bundle in ``schedule.py``.
+year and age; its output is the schedule bundle in ``schedule.py``.
 
 Two age grids
 -------------

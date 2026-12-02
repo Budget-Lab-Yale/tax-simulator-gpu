@@ -19,7 +19,6 @@ from typing import Any
 
 import jax.numpy as jnp
 
-from taxmodel.behavior import provision_applies, run_fact
 from taxmodel.behavior.auto import hanson as auto_hanson
 from taxmodel.behavior.charity import tax_price as charity_tax_price
 from taxmodel.behavior.conversion import sigma as conversion_sigma
@@ -49,9 +48,7 @@ __all__ = [
     "apply_behavior_chain",
     "kg_applier_at_neutral",
     "plain_behavior_builder",
-    "provision_applies",
     "response_step",
-    "run_fact",
 ]
 
 Array = jnp.ndarray
@@ -185,9 +182,9 @@ def kg_applier_at_neutral(
     """The gains applier's slot for a scenario that runs no gains model.
 
     Writes the two equivalent tax rate columns as zeros. Realized gains are
-    unchanged and no gain is deemed realized at death. Entity shifting reads
-    missing equivalent tax rates as zero, so the numbers match the no-gains
-    case while keeping the frame columns uniform across scenarios.
+    unchanged and no gain is deemed realized at death. Writing these columns
+    keeps the frame's column set identical across scenarios with and without
+    the gains model.
     """
     del prices_reform, prices_baseline, params, draws
     template = jnp.zeros_like(jnp.asarray(records["kg_lt"], dtype=jnp.float64))
@@ -233,9 +230,9 @@ def apply_behavior_chain(
     for family in response_families:
         step = response_step(family)
         params = dict(step.defaults)
+        params.update(by_family.get(family, {}))
         if family == "conversion" and conversions is not None:
             params["conversions"] = conversions
-        params.update(by_family.get(family, {}))
         changed = step.function(
             frame,
             prices_reform,

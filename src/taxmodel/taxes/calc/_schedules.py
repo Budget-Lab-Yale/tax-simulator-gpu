@@ -15,6 +15,7 @@ class Schedule(NamedTuple):
     brackets: Array
     upper: Array
     rates: Array
+    live: Array
 
 
 def live_slots(brackets: Array, rates: Array) -> tuple[Array, Array]:
@@ -57,15 +58,18 @@ def upper_edges(brackets: Array) -> Array:
 
 
 def prepare_schedule(brackets: Array, rates: Array) -> Schedule:
-    """Neutralize unused NaN slots and append upper bracket edges once."""
-    live_brackets, live_rates = live_slots(brackets, rates)
-    return Schedule(live_brackets, upper_edges(live_brackets), live_rates)
+    """Neutralize unused NaN slots and append upper bracket edges."""
+    brackets = jnp.asarray(brackets)
+    rates = jnp.asarray(rates)
+    live = ~(jnp.isnan(brackets) | jnp.isnan(rates))
+    live_brackets = jnp.where(live, brackets, jnp.inf)
+    live_rates = jnp.where(live, rates, 0.0)
+    return Schedule(live_brackets, upper_edges(live_brackets), live_rates, live)
 
 
 def top_bracket_edge(schedule: Schedule) -> Array:
-    """Return the lower edge of the top live bracket, or infinity when none is live."""
-    live = jnp.isfinite(schedule.brackets)
-    last = schedule.brackets.shape[-1] - 1 - jnp.argmax(live[..., ::-1], axis=-1)
+    """Return the lower edge of the last live bracket, or infinity when none is live."""
+    last = schedule.live.shape[-1] - 1 - jnp.argmax(schedule.live[..., ::-1], axis=-1)
     return jnp.take_along_axis(schedule.brackets, last[..., None], axis=-1)[..., 0]
 
 
@@ -106,12 +110,22 @@ def stacked_tax_exclusive_prepared(
     schedule: Schedule,
     rates: Array | None = None,
 ) -> Array:
-    """Tax income stacked above an amount excluded from the supplied income."""
+    """Tax income stacked above an amount excluded from the supplied income.
+
+    When `rates` is supplied, it overrides `schedule.rates` on the live slots
+    of `schedule`, with unused or NaN rate slots set to zero.
+    """
     # This is the Schedule D convention for a component whose lower-priority
     # income has already filled the ordinary-rate brackets.
     income = jnp.asarray(income)
     lower_income = jnp.asarray(lower_income)
-    applied_rates = schedule.rates if rates is None else rates
+    if rates is None:
+        applied_rates = schedule.rates
+    else:
+        override = jnp.asarray(rates)
+        applied_rates = jnp.where(
+            schedule.live & ~jnp.isnan(override), override, 0.0
+        )
     # The room left in each bracket shrinks as the lower-priority income
     # grows, so the corner convention runs the other way: without
     # sinks_against_the_limit, the derivative for a household with an empty bracket

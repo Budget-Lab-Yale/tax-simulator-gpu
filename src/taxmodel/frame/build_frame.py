@@ -61,8 +61,9 @@ DONOR_CLUSTER_GROSS_ESTATE_FLOOR = 5e6
 # - "valid", the Population validity mask for the year, which the runner puts
 #   in the raw arrays under this name;
 # - "year", the calendar year, passed to the frame steps as a scalar;
-# - the annual law columns, the wide law table's row for this year and the four
-#   filing statuses, built by annual_frame_law_columns_for_years;
+# - the annual frame law columns, one entry per parameter in
+#   `law/batch.FRAME_LAW_COLUMNS` for this year and the four filing statuses,
+#   built by annual_frame_law_columns_for_years;
 # - the CPI level series, spliced CPI-U and chained CPI-U levels from the run's
 #   growth-rate table, built once on the host by cpi_level_series.
 

@@ -114,9 +114,9 @@ REPEAL_HEAD_OF_HOUSEHOLD_COLUMN = "filing.repeal_hoh"
 def head_of_household_repeal_switch(annual_law: Mapping[str, Array]) -> Array:
     """Whether this year's law repeals head-of-household filing status.
 
-    The wide law table holds the switch as one number repeated across the four
-    filing statuses, so the first row is taken. A law that never mentions the
-    switch does not repeal the status.
+    The frame law columns hold the switch as one number repeated across the
+    four filing statuses, so the first row is taken. A law that never mentions
+    the switch does not repeal the status.
     """
     switch = jnp.asarray(annual_law.get(REPEAL_HEAD_OF_HOUSEHOLD_COLUMN, 0))
     return switch[0] if switch.ndim else switch

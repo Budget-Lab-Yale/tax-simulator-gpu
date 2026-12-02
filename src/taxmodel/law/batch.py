@@ -4,12 +4,11 @@ Scenarios that run in one compiled program must pass their laws as arguments
 of identical shape. `compile_batch` compiles a list of laws together and
 gives them one layout.
 
-Filing status and bracket slots are already uniform: every compiled law holds
-every parameter across all four filing statuses and MAX_BRACKETS slots. One
-aspect of a compiled law's layout still varies across laws: the set of levers.
-A reform can create a lever that baseline law does not have. A law without
-that lever carries it as NaN so every law in the batch shares the same field
-list.
+Filing status and bracket slots are uniform across laws: every compiled law
+holds every parameter across all four filing statuses and MAX_BRACKETS slots.
+The set of levers can vary across laws, because a reform can create a lever
+that baseline law does not have. A law without that lever carries it as NaN so
+every law in the batch shares the same field list.
 
 A batch must also agree on the decisions taken in Python before the
 calculator chain is traced, because those change which functions run. There
@@ -32,8 +31,9 @@ from .compile import FILING_STATUSES, MAX_BRACKETS, CompiledLaw, compile_resolve
 from .errors import LawError
 from .indexation import IndexTable
 
-# The ten scalar law parameters read off the household frame by name in
-# `frame/steps_jax.py`, `years/worlds.py`, and the behavior modules.
+# The scalar law parameters held on `AnnualLaw.frame_columns` and joined onto
+# the household frame by `frame/steps_jax.py` (plus `corp.rate`, which
+# `years/worlds.py` also reads off the baseline law object for entity shifting).
 FRAME_LAW_COLUMNS: tuple[str, ...] = (
     "agi.auto_int_ded_limit",
     "amt.exempt",
@@ -47,7 +47,9 @@ FRAME_LAW_COLUMNS: tuple[str, ...] = (
     "item.salt_workaround_allowed_sstb",
 )
 
-# `filing.repeal_hoh` defaults to zero when omitted from minimal test laws.
+# `filing.repeal_hoh` is optional so minimal test laws can omit it (padded to
+# NaN inside a batch and defaulted to zero when absent; `steps_jax.py` tests
+# `== 1`, so both NaN and zero leave head-of-household status intact).
 OPTIONAL_FRAME_LAW_COLUMNS: frozenset[str] = frozenset({"filing.repeal_hoh"})
 
 # The two compiled fields that decide whether a filer may choose where to
@@ -114,8 +116,9 @@ def _give_every_law_the_same_fields(
     lacks the lever carries it as NaN.
 
     A missing field read by a calculator or required on the household frame is
-    refused, since padding it with NaN would produce wrong taxes or turn on
-    wrong rules. Padding is applied only to levers no calculator or frame step
+    refused, since padding it with NaN would produce wrong taxes (for example,
+    a NaN `item.salt_limit` fails the infinity check and enables the SALT
+    workaround). Padding is applied only to levers no calculator or frame step
     requires.
 
     Every law comes back with its fields in one order: the first law's, with

@@ -6,15 +6,17 @@ final liability. Differentiating that whole calculation carries an input dollar
 through every one of those steps, so the marginal rate comes out of the same
 code that produces the liability.
 
-There are four outcomes, and every function here requires the caller to name
+There are five outcomes, and every function here requires the caller to name
 one, because "the marginal tax rate" is not defined until the taxes counted in
 it are named:
 
 - `net_income_tax` is individual income tax after refundable credits. A
   household whose refundable credits exceed its tax has a negative value.
-- `income_tax_plus_employee_payroll` adds the employee's side of FICA and SECA
-  plus the additional Medicare tax. That is the price a worker actually faces
-  on a dollar of earnings.
+- `employee_payroll_tax` is the employee's side of FICA and SECA plus the
+  additional Medicare tax, computed from the payroll calculator alone.
+- `income_tax_plus_employee_payroll` adds `employee_payroll_tax` to
+  `net_income_tax`. That is the price a worker actually faces on a dollar of
+  earnings.
 - `wealth_tax` is the annual tax on net worth, zero under a law that has none.
 - `estate_tax` is the estate tax the household owes if it dies this year. It is
   a price conditional on death, not an annual liability, and it needs the
@@ -542,12 +544,9 @@ def taxes_and_derivatives(
     liabilities from that pass are returned alongside the gradients.
 
     `outcomes` names each price and says how to read it off the finished
-    results, such as `liab_iit_net` for individual income tax. The worker's
-    combined rate is the income-tax rate plus the employee payroll-tax rate
-    (`marginal_rates.taxes_and_rates` adds the gradient of
-    `employee_payroll_tax` onto the income-tax gradient). Only an outcome that
-    can be read off one run of the chain can share that run. The wealth tax is
-    charged on net worth added up from the balance sheet (see
+    results, such as `liab_iit_net` for individual income tax. Only an outcome
+    that can be read off one run of the chain can share that run. The wealth
+    tax is charged on net worth added up from the balance sheet (see
     `net_worth_from_balance_sheet`), so it keeps its own `derivative` call.
 
     Returns the chain's output columns and one gradient per named outcome,
@@ -609,7 +608,7 @@ def dollar_increment(
     dollar of `amount`. Nearly every economic change moves a single column; the
     exception is `GENERAL_PARTNER_DOLLAR`, described above.
 
-    `outcome` is any of the four, the same choice `derivative` asks for.
+    `outcome` is any of the five outcomes, the same choice `derivative` asks for.
     """
     coefficients = _validate_direction(direction)
     missing = sorted(set(coefficients) - set(records))

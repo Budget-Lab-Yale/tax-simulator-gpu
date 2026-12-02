@@ -14,8 +14,8 @@ Two bundles of inputs are defined here:
     gain, the marginal rate on each leg under both laws, and the fields that
     decide whether the household is in the pool at all.
 
-The recurrence also reads the schedule bundle from ``schedule.py``. Both the
-schedule bundle and the arrays here are shaped year by age.
+The recurrence also reads the schedule bundle from ``schedule.py``. All
+year-varying cell arrays here are shaped year by age.
 """
 
 from __future__ import annotations

@@ -70,7 +70,7 @@ def filing_status_the_law_is_read_for(
     is read for each household, so that the repeal changes the parameters and
     not only the frame's filing-status column.
 
-    A law object with no wide law table behind it (the runner tests pass a
+    A law object with no `frame_columns` dictionary (the runner tests pass a
     plain array in place of a law) repeals nothing, and the raw status is used.
     """
     columns = getattr(law, "frame_columns", None)

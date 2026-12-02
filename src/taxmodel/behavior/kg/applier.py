@@ -170,49 +170,6 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
-MANIFEST: dict[str, Any] = {
-    "name": "kg_applier",
-    # The function in this file that computes the response.
-    "entry_point": "apply_cell_table",
-    # The applier has no zero response.  A scenario that runs the gains model
-    # gets the applier at the front of the behavior chain, with its solved cell
-    # table; a scenario that does not is given no applier at all.
-    "zero_response": None,
-    "family": "kg_dynamics",
-    "reads": (
-        "kg_lt",
-        "age1",
-        "age2",
-        "filing_status",
-        UNREALIZED_GAIN_STOCK_COLUMN,
-        MORTALITY_COLUMN,
-        # The decedent's own gross estate, which sizes their chance of leaving
-        # appreciated property to charity.
-        ESTATE_GROSS_COLUMN,
-        *(VALUE_COLUMN_PREFIX + name for name in DEEMED_ASSET_CLASSES),
-        *(BASIS_COLUMN_PREFIX + name for name in DEEMED_ASSET_CLASSES),
-    ),
-    # A frame without the dependent filer flag has no dependent filers.
-    "optional_reads": (DEPENDENT_FILER_COLUMN,),
-    "writes": (
-        "kg_lt",
-        LOCKIN_COLUMN,
-        DEEMED_FULL_COLUMN,
-        DEEMED_FULL_OWN_EXCLUSION_COLUMN,
-        DEEMED_FULL_MARRIED_EXCLUSION_COLUMN,
-        DEEMED_EXPECTED_COLUMN,
-        EQUIVALENT_TAX_RATE_BASELINE_COLUMN,
-        EQUIVALENT_TAX_RATE_SCENARIO_COLUMN,
-        CORPORATE_MARKDOWN_GAINS_COLUMN,
-    ),
-    # The cell table carries every number the applier reads, so it asks the
-    # pricing pass for nothing.
-    "prices": (),
-    "discrete_prices": (),
-    "draws": (),
-}
-
-
 # -----------------------------------------------------------------------------
 # The chance a decedent leaves appreciated property to charity
 # -----------------------------------------------------------------------------
@@ -433,7 +390,8 @@ def apply_cell_table(
     arguments stay in the signature because every behavior module has the same
     one.
 
-    Returns the columns listed in ``MANIFEST["writes"]``.
+    Returns updated realized long-term gains, deemed-at-death gain columns,
+    deferred-dollar equivalent tax rates, and corporate markdown gain changes.
     """
 
     del prices_reform, prices_baseline, draws

@@ -186,7 +186,7 @@ default parameter values (`DEFAULTS`) and the parameter values that turn
 its response off (`ZERO_RESPONSE`).
 
 `behavior/loader.py` imports the nine response modules directly and runs
-them in one fixed order (`FAMILY_ORDER`), after the capital-gains step
+them in one fixed order (`RESPONSE_FAMILIES`), after the capital-gains step
 (`kg_dynamics`). Scenarios without the capital-gains model run a neutral
 placeholder in the `kg_dynamics` slot and share one plain behavior step.
 Scenarios with the capital-gains model run the gains applier
