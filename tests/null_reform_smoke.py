@@ -124,6 +124,7 @@ def run_the_null_reform(tax_data: str, years: range) -> assemble.ProjectionRun:
             # Baseline law against itself binds no behavioral response.
             behavior_builder=behavior_loader.plain_behavior_builder(),
             taxes_and_prices=prepared.taxes_and_prices,
+            estate_calculator=prepared.estate_calculator,
         ),
         reform_laws=prepared.reform_laws,
         baseline_laws=prepared.baseline_laws,

@@ -19,6 +19,7 @@ from taxmodel.years import one_year, wealth_arithmetic, world_names, worlds
 from tests.unit.years import grid_differences
 from tests.unit.years.one_scenario import (
     make_passthrough_frame_builder,
+    no_estate,
     run_one_scenario,
     taxes_then_prices,
     unchanged_frame,
@@ -252,6 +253,7 @@ def test_runner_stacks_the_same_mtr_sums_as_each_mechanical_year():
             marginal_prices,
             unchanged_frame,
             taxes_then_prices(taxes, marginal_prices),
+            no_estate,
         )
         rates = {
             **marginal_rates.under_law(

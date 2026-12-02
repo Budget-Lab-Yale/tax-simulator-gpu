@@ -71,6 +71,12 @@ def unchanged_frame(
     return dict(records)
 
 
+def no_estate(frame: Any, law: object) -> dict[str, Array]:
+    """Placeholder estate calculator for tests without an estate tax."""
+    del frame, law
+    return {}
+
+
 def taxes_then_prices(
     tax_calculator: worlds.TaxCalculator, price_calculator: worlds.PriceCalculator
 ) -> worlds.TaxesAndPrices:
@@ -103,6 +109,7 @@ def run_one_scenario(
     detail_request: detail_output.DetailRequest | None = None,
     heir_structure: heir_inputs.HeirStructure | None = None,
     taxes_and_prices: worlds.TaxesAndPrices | None = None,
+    estate_calculator: worlds.EstateCalculator = no_estate,
     frozen_gains_builder: worlds.BehaviorBuilder | None = None,
     gains_tables: object = None,
     runs_the_gains_model: bool = False,
@@ -145,6 +152,7 @@ def run_one_scenario(
                 if taxes_and_prices is None
                 else taxes_and_prices
             ),
+            estate_calculator=estate_calculator,
             frozen_gains_builder=frozen_gains_builder,
             runs_the_gains_model=runs_the_gains_model,
             gains_rate_pricers=gains_rate_pricers,

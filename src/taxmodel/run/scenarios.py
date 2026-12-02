@@ -746,6 +746,7 @@ def batch_scenario(
         tax_calculator=ready.tax_calculator,
         price_calculator=ready.price_calculator,
         taxes_and_prices=ready.taxes_and_prices,
+        estate_calculator=ready.estate_calculator,
         detail_request=ready.detail_request,
         behavior_builder=plain_behavior_builder,
     )

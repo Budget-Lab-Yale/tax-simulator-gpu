@@ -108,6 +108,9 @@ class ScenarioProgram:
     # The mechanical frame's liabilities and marginal rates under the reform's
     # law from one run of the calculators.
     taxes_and_prices: worlds.TaxesAndPrices
+    # Recomputes the estate tax columns with the §2053 deduction for income tax
+    # owed on gains deemed realized at death.
+    estate_calculator: worlds.EstateCalculator
     detail_request: detail_output.DetailRequest | None = None
     # The gains model's pass with no behavioral response, read by the
     # first-order and mechanical worlds: the treatment of gains at death

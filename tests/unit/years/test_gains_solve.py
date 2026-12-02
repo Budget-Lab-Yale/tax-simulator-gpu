@@ -27,6 +27,7 @@ from taxmodel.law.compile import FILING_STATUSES
 from taxmodel.reporting import estate_allocator_jax
 from taxmodel.years import gains_solve, world_names, worlds
 from tests.unit.years.one_scenario import (
+    no_estate,
     run_one_scenario,
     taxes_then_prices,
     unchanged_frame,
@@ -348,6 +349,7 @@ def _a_gains_program():
         price_calculator=test_one_year.prices,
         behavior_builder=unchanged_frame,
         taxes_and_prices=taxes_then_prices(test_one_year.taxes, test_one_year.prices),
+        estate_calculator=no_estate,
         runs_the_gains_model=True,
         gains_rate_pricers=_FakePricers(),
     )
@@ -1009,7 +1011,7 @@ def _flat_rate_calculator(rate: float):
     return taxes
 
 
-def _priced_with_extra_calls(frame, calculator):
+def _priced_with_extra_calls(frame, calculator, estate_calculator=no_estate):
     """What one world does: run the calculator once per evaluation point."""
     results = dict(calculator(frame, None))
     added = worlds.deemed_death_gain_by_evaluation_point(frame)
@@ -1029,7 +1031,7 @@ def _priced_with_extra_calls(frame, calculator):
         results,
         frame,
         None,
-        calculator,
+        estate_calculator,
         expected_tax,
         estate_deduction,
     )

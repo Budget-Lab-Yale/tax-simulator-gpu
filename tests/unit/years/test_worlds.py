@@ -10,6 +10,7 @@ import numpy as np
 from taxmodel.scenario import law_by_year
 from taxmodel.years import wealth_arithmetic, wealth_state, worlds
 from tests.unit.years.one_scenario import (
+    no_estate,
     passthrough_frame_builder,
     taxes_then_prices,
     unchanged_frame,
@@ -90,6 +91,7 @@ def run_one(raw, state):
         prices,
         unchanged_frame,
         taxes_then_prices(taxes, prices),
+        no_estate,
     )
 
 
@@ -147,6 +149,7 @@ def test_state_handoff_makes_year_t_burden_change_only_year_t_plus_one_taxes():
         prices,
         unchanged_frame,
         taxes_then_prices(taxes, prices),
+        no_estate,
     )
 
     np.testing.assert_allclose(result_2026.mechanical["liab_iit_net"], [100.0])
@@ -198,6 +201,7 @@ def test_corporate_sale_volume_scales_gains_only_after_the_gains_applier():
         prices,
         behavior_builder=gains_applier,
         taxes_and_prices=taxes_then_prices(taxes_with_gains, prices),
+        estate_calculator=no_estate,
         frozen_gains_builder=gains_applier,
         runs_the_gains_model=True,
     )
@@ -273,6 +277,7 @@ def test_each_world_reads_its_own_corporate_incidence_path():
         prices,
         unchanged_frame,
         taxes_then_prices(taxes_on_cash, prices),
+        no_estate,
     )
 
     np.testing.assert_allclose(result.first_order["liab_iit_net"], [100.0])
@@ -306,6 +311,7 @@ def test_the_mechanical_world_measures_gains_at_death_after_the_drawdown():
         prices,
         unchanged_frame,
         taxes_then_prices(taxes, prices),
+        no_estate,
         frozen_gains_builder=frozen_gains,
     )
 
@@ -314,3 +320,129 @@ def test_the_mechanical_world_measures_gains_at_death_after_the_drawdown():
         result.mechanical_frame["value_at_death"], result.mechanical_frame["value.cash"]
     )
     assert float(result.mechanical_frame["value_at_death"][0]) < 100.0
+
+
+def test_deemed_death_pricing_avoids_derivatives_and_calls_estate_directly():
+    """Deemed-death evaluation points use tax_calculator, not taxes_and_prices,
+    and the §2053 estate recomputation calls estate_calculator directly."""
+    from taxmodel.behavior.kg import applier
+    from taxmodel.reporting import estate_allocator_jax
+
+    income_tax_rate = 0.25
+    estate_tax_rate = 0.40
+    initial_estate_base = 1_000.0
+    realized_lt_gain = 50.0
+    own_exclusion_gain = 400.0
+    married_exclusion_gain = 200.0
+    widowhood_probability = 0.25
+    mortality = 0.10
+
+    raw = {
+        **records(assets=100.0),
+        "kg_lt": jnp.array([realized_lt_gain]),
+    }
+
+    def with_deemed_gain(frame, *_unused, **_also_unused):
+        return {
+            **frame,
+            applier.DEEMED_FULL_COLUMN: jnp.array([married_exclusion_gain]),
+            applier.DEEMED_FULL_OWN_EXCLUSION_COLUMN: jnp.array([own_exclusion_gain]),
+            applier.DEEMED_FULL_MARRIED_EXCLUSION_COLUMN: jnp.array(
+                [married_exclusion_gain]
+            ),
+            applier.WIDOWHOOD_COLUMN: jnp.array([widowhood_probability]),
+            applier.MORTALITY_COLUMN: jnp.array([mortality]),
+        }
+
+    counts = {"taxes": 0, "taxes_and_prices": 0, "estate": 0}
+    deductions_seen: list[float] = []
+
+    def compute_estate(frame, law):
+        del law
+        deduction = jnp.asarray(
+            frame.get(worlds.ESTATE_DEDUCTION_COLUMN, jnp.zeros_like(frame["kg_lt"])),
+            dtype=jnp.float64,
+        )
+        taxable = jnp.maximum(initial_estate_base - deduction, 0.0)
+        return {
+            "liab_estate_nodsue": estate_tax_rate * taxable,
+            "liab_estate_dsue": estate_tax_rate * taxable,
+            "estate_p_dsue": jnp.zeros_like(taxable),
+            "estate_distributable": jnp.full_like(taxable, initial_estate_base),
+        }
+
+    def compute_taxes(frame, law):
+        liability = jnp.asarray(law) * income_tax_rate * jnp.asarray(frame["kg_lt"])
+        zero = jnp.zeros_like(liability)
+        return {
+            "liab_iit": liability,
+            "liab_iit_net": liability,
+            "pmt_iit_nonwithheld": zero,
+            "liab_pr": zero,
+            "liab_wealth": zero,
+            **compute_estate(frame, law),
+        }
+
+    def counted_taxes(frame, law):
+        counts["taxes"] += 1
+        return compute_taxes(frame, law)
+
+    def counted_taxes_and_prices(frame, law):
+        counts["taxes_and_prices"] += 1
+        return compute_taxes(frame, law), prices(frame, law)
+
+    def counted_estate(frame, law):
+        counts["estate"] += 1
+        deductions_seen.append(float(frame[worlds.ESTATE_DEDUCTION_COLUMN][0]))
+        return compute_estate(frame, law)
+
+    _, result = worlds.annual_step(
+        raw,
+        REFORM_LAW,
+        BASELINE_LAW,
+        compute_taxes(raw, BASELINE_LAW),
+        zero_state(),
+        profile(),
+        jnp.asarray(2026.0),
+        passthrough_frame_builder,
+        counted_taxes,
+        prices,
+        with_deemed_gain,
+        counted_taxes_and_prices,
+        counted_estate,
+        frozen_gains_builder=with_deemed_gain,
+        runs_the_gains_model=True,
+    )
+
+    # taxes_and_prices runs once for the mechanical world's base evaluation,
+    # never for the two deemed-death evaluation points.
+    assert counts["taxes_and_prices"] == 1
+    # tax_calculator runs once for each of the other three reform worlds' base
+    # evaluations plus twice per world for the two deemed-death points.
+    assert counts["taxes"] == 3 + 4 * 2
+    # estate_calculator runs once per reform world for the §2053 deduction.
+    assert counts["estate"] == 4
+
+    blended_gain = (
+        widowhood_probability * married_exclusion_gain
+        + (1.0 - widowhood_probability) * own_exclusion_gain
+    )
+    conditional_deemed_tax = income_tax_rate * blended_gain
+    expected_deemed_tax = mortality * conditional_deemed_tax
+    expected_estate_tax = estate_tax_rate * (
+        initial_estate_base - conditional_deemed_tax
+    )
+
+    np.testing.assert_allclose(deductions_seen, [conditional_deemed_tax] * 4)
+    np.testing.assert_allclose(
+        result.mechanical[estate_allocator_jax.DEEMED_GAINS_COLUMN],
+        [expected_deemed_tax],
+    )
+    np.testing.assert_allclose(
+        result.mechanical["liab_iit_net"],
+        [income_tax_rate * realized_lt_gain + expected_deemed_tax],
+    )
+    np.testing.assert_allclose(
+        result.mechanical["liab_estate_nodsue"],
+        [expected_estate_tax],
+    )

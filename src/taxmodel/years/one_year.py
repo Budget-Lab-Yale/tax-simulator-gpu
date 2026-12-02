@@ -343,6 +343,7 @@ def reform_year_step(
         program.price_calculator,
         program.behavior_builder,
         program.taxes_and_prices,
+        program.estate_calculator,
         program.frozen_gains_builder,
         gains_year=gains_year,
         runs_the_gains_model=program.runs_the_gains_model,

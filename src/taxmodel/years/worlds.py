@@ -54,6 +54,9 @@ PriceCalculator = Callable[[Records, object], dict[str, Array]]
 TaxesAndPrices = Callable[
     [Records, object], tuple[dict[str, Array], dict[str, Array]]
 ]
+# An estate calculator takes a frame and a bound law and returns the estate
+# tax columns for those households.
+EstateCalculator = Callable[[Records, object], dict[str, Array]]
 # The behavior step: the year's households, the year's capital-gains tables
 # (None for a scenario without the gains model), both laws' prices, and this
 # scenario's behavior parameters. The gains tables and the parameters are
@@ -271,7 +274,7 @@ def fold_in_the_deemed_death_tax(
     results: TaxResults,
     frame: Records,
     law: object,
-    tax_calculator: TaxCalculator,
+    estate_calculator: EstateCalculator,
     expected_tax: Array,
     estate_deduction: Array,
 ) -> dict[str, Array]:
@@ -291,11 +294,9 @@ def fold_in_the_deemed_death_tax(
         if name in folded:
             folded[name] = jnp.asarray(folded[name]) + expected_tax
 
-    # The estate deducts that income tax under §2053 before its own tax is
-    # computed, so the estate figures are recomputed with the deduction in
-    # place. The estate tax reads frame columns only, so the compiler drops
-    # the rest of this second calculator run.
-    with_the_deduction = tax_calculator(
+    # Under §2053, the estate deducts the income tax owed on the decedent's
+    # final return, so the estate columns are recomputed with that deduction.
+    with_the_deduction = estate_calculator(
         {**frame, ESTATE_DEDUCTION_COLUMN: estate_deduction}, law
     )
     for name in estate_allocator_jax.ESTATE_RESULT_COLUMNS:
@@ -358,6 +359,7 @@ def annual_step(
     price_calculator: PriceCalculator,
     behavior_builder: BehaviorBuilder,
     taxes_and_prices: TaxesAndPrices,
+    estate_calculator: EstateCalculator,
     frozen_gains_builder: BehaviorBuilder | None = None,
     gains_year: Any = None,
     runs_the_gains_model: bool = False,
@@ -374,6 +376,8 @@ def annual_step(
 
     ``taxes_and_prices`` computes the mechanical frame's liabilities and
     marginal rates under the reform's law from one run of the calculators.
+    ``estate_calculator`` recomputes the estate tax columns with the §2053
+    deduction for income tax owed on gains deemed realized at death.
 
     ``gains_year`` is the year's capital-gains tables (the cell tables and the
     year's law on gains at death), passed as data so that one compiled
@@ -427,7 +431,7 @@ def annual_step(
             return outputs
         realized_gain = jnp.asarray(frame["kg_lt"], dtype=jnp.float64)
         liability_with_deemed_gain = tuple(
-            evaluate({**frame, "kg_lt": realized_gain + added}, reform_law)[0][
+            tax_calculator({**frame, "kg_lt": realized_gain + added}, reform_law)[
                 DEEMED_DEATH_LIABILITY_FIELD
             ]
             for added in added_gain
@@ -440,7 +444,7 @@ def annual_step(
                 outputs[0],
                 frame,
                 reform_law,
-                tax_calculator,
+                estate_calculator,
                 expected_tax,
                 estate_deduction,
             ),
