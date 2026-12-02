@@ -76,17 +76,6 @@ def read_compiled_npz(path: str | Path) -> tuple[dict[str, np.ndarray], tuple[in
     return values, years
 
 
-def wide_law_table(law: CompiledLaw) -> pd.DataFrame:
-    """The compiled law as a table with a row per year and filing status.
-
-    The frame layer joins law onto records by year and filing status, with one
-    column per parameter and a trailing number on the columns of a schedule.
-    The table comes from the compiler's own table writer.
-    """
-    header, rows = law.to_frame()
-    return pd.DataFrame(rows, columns=header)
-
-
 def index_series(
     index_table: str | Path | None = None,
     economy: str | None = None,
@@ -277,7 +266,6 @@ class Scenario:
     # The law alternative folder, or None on a baseline run.
     alternative: str | None
     values: dict[str, np.ndarray]
-    law_table: pd.DataFrame
     indexes: pd.DataFrame
     estate_params: EstateParameters
     cluster_death_weight_cap: float
@@ -329,7 +317,6 @@ def load_scenario(
         years=tuple(law.years),
         alternative=alternative,
         values=dict(law.values),
-        law_table=wide_law_table(law),
         indexes=growth,
         estate_params=estate_params,
         cluster_death_weight_cap=cluster_cap,

@@ -40,7 +40,7 @@ export PATH="$HOME/.local/bin:$PATH"
 export PYTHONPATH="$WORKTREE/src${PYTHONPATH:+:$PYTHONPATH}"
 PYTHON=/nfs/roberts/project/pi_nrs36/jar335/Repositories/tax-simulator-gpu/.venv/bin/python
 
-# The command writes the fitted values to config/calibrations/kg/realization.yaml
-# and the record of the solve to derived_internals.yaml. Both are committed
-# configuration files, so there is no output root.
+# The command writes the fitted values and the record of the solve to
+# config/calibrations/kg/realization.yaml, which is a committed configuration
+# file, so there is no output root.
 "$PYTHON" -m taxmodel.calibration.cli "$@"

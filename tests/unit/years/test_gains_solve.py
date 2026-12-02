@@ -27,6 +27,7 @@ from taxmodel.law.compile import FILING_STATUSES
 from taxmodel.reporting import estate_allocator_jax
 from taxmodel.years import gains_solve, world_names, worlds
 from tests.unit.years.one_scenario import (
+    no_estate,
     run_one_scenario,
     taxes_then_prices,
     unchanged_frame,
@@ -165,14 +166,13 @@ def _chain_spec():
     frame; the chain those margins make with the applier is checked in
     tests/unit/behavior/test_neutral_identity.py, on a frame that has them.
     """
-    return replace(builders.read_gains_chain_spec(), module_entries=())
+    return replace(builders.read_gains_chain_spec(), response_families=())
 
 
 def test_the_chain_spec_carries_every_behavioral_margin_behind_the_applier():
     """A gains scenario runs the whole pinned chain, applier first."""
     spec = builders.read_gains_chain_spec()
-    families = [entry["manifest"]["family"] for entry in spec.module_entries]
-    assert families == list(loader.FAMILY_ORDER[1:])
+    assert spec.response_families == loader.FAMILY_ORDER[1:]
 
 
 def _tables(law, behavioral=None):
@@ -348,6 +348,7 @@ def _a_gains_program():
         price_calculator=test_one_year.prices,
         behavior_builder=unchanged_frame,
         taxes_and_prices=taxes_then_prices(test_one_year.taxes, test_one_year.prices),
+        estate_calculator=no_estate,
         runs_the_gains_model=True,
         gains_rate_pricers=_FakePricers(),
     )
@@ -1009,7 +1010,7 @@ def _flat_rate_calculator(rate: float):
     return taxes
 
 
-def _priced_with_extra_calls(frame, calculator):
+def _priced_with_extra_calls(frame, calculator, estate_calculator=no_estate):
     """What one world does: run the calculator once per evaluation point."""
     results = dict(calculator(frame, None))
     added = worlds.deemed_death_gain_by_evaluation_point(frame)
@@ -1029,7 +1030,7 @@ def _priced_with_extra_calls(frame, calculator):
         results,
         frame,
         None,
-        calculator,
+        estate_calculator,
         expected_tax,
         estate_deduction,
     )

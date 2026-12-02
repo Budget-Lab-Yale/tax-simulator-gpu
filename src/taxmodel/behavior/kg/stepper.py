@@ -51,8 +51,9 @@ shift every response a year early.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import jax.numpy as jnp
 from jax import lax
@@ -66,57 +67,26 @@ from .stock_inputs import BaselineCells, no_household_conversions
 Array = jnp.ndarray
 
 
-class ScheduleYear(NamedTuple):
-    """The schedule numbers the recurrence reads, laid out year by age.
-
-    The schedule solver returns one bundle of age-by-year matrices for the
-    whole run (``schedule.ScheduleBundle``).  The recurrence scans over years,
-    so it needs the same numbers with the year axis first, and only the fields
-    the step or the cell table uses.  :func:`schedule_by_year` does that
-    transposition once, before the scan.  ``reform_policy_by_gain_share`` and
-    ``reform_tax_on_deferred_gain_by_gain_share`` already have the year axis
-    first and are passed through.
-
-    The names are the solver's: ``reform`` is the scenario being scored, and
-    ``tax_on_deferred_gain`` is the present value of tax on one more dollar of
-    unrealized gain at the start of the year, before that year's sales.
-    Baseline law's is read at the cell's baseline gain share; reform law's is
-    read from its grid at the scenario gain share.
-    """
-
-    reform_policy_by_gain_share: Array
-    reform_tax_on_deferred_gain_by_gain_share: Array
-    long_run_turnover_scale: Array
-    retiming_turnover_shift: Array
-    baseline_gain_stock: Array
-    baseline_asset_value: Array
-    tax_on_deferred_gain_baseline: Array
-    death_share_routed_to_heirs: Array
-    death_share_forgiven: Array
-    death_share_taxed_at_death: Array
-
-
-def schedule_by_year(schedules: ScheduleBundle) -> ScheduleYear:
-    """Turn the solver's age-by-year bundle into the year-by-age slices."""
-
-    return ScheduleYear(
-        reform_policy_by_gain_share=schedules.reform_policy_by_gain_share,
-        reform_tax_on_deferred_gain_by_gain_share=(
-            schedules.reform_tax_on_deferred_gain_by_gain_share
-        ),
-        long_run_turnover_scale=schedules.long_run_turnover_scale.T,
-        retiming_turnover_shift=schedules.retiming_turnover_shift.T,
-        baseline_gain_stock=schedules.baseline_gain_stock.T,
-        baseline_asset_value=schedules.baseline_asset_value.T,
-        tax_on_deferred_gain_baseline=schedules.tax_on_deferred_gain_baseline.T,
-        death_share_routed_to_heirs=schedules.death_share_routed_to_heirs.T,
-        death_share_forgiven=schedules.death_share_forgiven.T,
-        death_share_taxed_at_death=schedules.death_share_taxed_at_death.T,
-    )
+# Fields of ScheduleBundle read by the stock recurrence, all shaped
+# [year, age] (or [year, age, gain_grid] for the policy and tax grids).
+_SCHEDULE_SCAN_FIELDS = (
+    "reform_policy_by_gain_share",
+    "reform_tax_on_deferred_gain_by_gain_share",
+    "long_run_turnover_scale",
+    "retiming_turnover_shift",
+    "baseline_gain_stock",
+    "baseline_asset_value",
+    "tax_on_deferred_gain_baseline",
+    "death_share_routed_to_heirs",
+    "death_share_forgiven",
+    "death_share_taxed_at_death",
+)
 
 
 def scenario_gain_share(
-    stock_change_entering: Array, schedules: ScheduleYear
+    stock_change_entering: Array,
+    baseline_gain_stock: Array,
+    baseline_asset_value: Array,
 ) -> Array:
     """The share of a cell's asset value that is unrealized gain this year.
 
@@ -127,15 +97,21 @@ def scenario_gain_share(
     """
 
     return jnp.clip(
-        (schedules.baseline_gain_stock + stock_change_entering)
-        / jnp.maximum(schedules.baseline_asset_value, SMALLEST_SAFE_DENOMINATOR),
+        (baseline_gain_stock + stock_change_entering)
+        / jnp.maximum(baseline_asset_value, SMALLEST_SAFE_DENOMINATOR),
         0.0,
         1.0,
     )
 
 
 def turnover_this_year(
-    stock_change_entering: Array, schedules: ScheduleYear
+    stock_change_entering: Array,
+    *,
+    reform_policy_by_gain_share: Array,
+    long_run_turnover_scale: Array,
+    retiming_turnover_shift: Array,
+    baseline_gain_stock: Array,
+    baseline_asset_value: Array,
 ) -> tuple[Array, Array]:
     """The pace each cell sells at this year, and the gain share it is read at.
 
@@ -151,12 +127,14 @@ def turnover_this_year(
     ``reform_turnover``.
     """
 
-    gain_share = scenario_gain_share(stock_change_entering, schedules)
-    at_scenario_share = bellman_age.at_gain_share(
-        schedules.reform_policy_by_gain_share, gain_share
+    gain_share = scenario_gain_share(
+        stock_change_entering, baseline_gain_stock, baseline_asset_value
     )
-    long_run = schedules.long_run_turnover_scale * at_scenario_share
-    turnover = jnp.clip(long_run + schedules.retiming_turnover_shift, 0.0, 1.0)
+    at_scenario_share = bellman_age.at_gain_share(
+        reform_policy_by_gain_share, gain_share
+    )
+    long_run = long_run_turnover_scale * at_scenario_share
+    turnover = jnp.clip(long_run + retiming_turnover_shift, 0.0, 1.0)
     return turnover, gain_share
 
 
@@ -206,8 +184,11 @@ def cell_table_column(stack: Array, field: str) -> Array:
     return stack[..., CELL_TABLE_FIELD_INDEX[field]]
 
 
-def effective_mortality(baseline: BaselineCells) -> Array:
+def effective_mortality(baseline: Any) -> Array:
     """The mortality rate the change in the stock of gains faces, by age cell.
+
+    ``baseline`` is a ``BaselineCells`` or ``PopulationAgeCells`` carrying
+    ``stock``, ``mortality_gain_weighted``, and ``mortality_headcount``.
 
     Averaging mortality over the people in a cell would overstate the flow of
     gains at death by about a factor of 2.7 in this data, because within an age
@@ -319,7 +300,7 @@ def extra_realizations_from_stock_change(
 def _build_cell_table(
     stock_change_entering: Array,
     baseline: BaselineCells,
-    schedules: ScheduleYear,
+    schedules: Mapping[str, Array],
     step: StockStep,
     scenario_gain_share: Array,
     conversion_inflow: Array,
@@ -327,8 +308,10 @@ def _build_cell_table(
 ) -> Array:
     """Assemble one year's cell table, shaped [age, field].
 
-    Three of the columns are what the household applier spends; the rest are
-    the prices other modules read and the diagnostics the wealth output keeps.
+    ``schedules`` is a dictionary of this year's sliced fields from
+    ``ScheduleBundle``. Three of the columns are what the household applier
+    spends; the rest are the prices other modules read and the diagnostics the
+    wealth output keeps.
 
     - ``rate_factor`` scales each household's realized gains from the baseline
       pace of selling to the scenario's: scenario turnover over baseline
@@ -379,17 +362,17 @@ def _build_cell_table(
         "stock_change_entering": stock_change_entering,
         "corporate_gain_debit": corporate_gain_debit,
         "charitable_bequest_share": baseline.charitable_bequest_share,
-        "forgiven_share": schedules.death_share_forgiven,
-        "routed_to_heirs_share": schedules.death_share_routed_to_heirs,
-        "realized_at_death_share": schedules.death_share_taxed_at_death,
+        "forgiven_share": schedules["death_share_forgiven"],
+        "routed_to_heirs_share": schedules["death_share_routed_to_heirs"],
+        "realized_at_death_share": schedules["death_share_taxed_at_death"],
         "decedent_stock": step.decedent_stock,
         "charitable_death_stock": step.charitable_death_stock,
         "taxable_death_stock": step.taxable_death_stock,
         "stock_change_from_survivors": step.from_survivors,
         "stock_change_from_inheritance": step.from_inheritance,
-        "equivalent_tax_rate_baseline": schedules.tax_on_deferred_gain_baseline,
+        "equivalent_tax_rate_baseline": schedules["tax_on_deferred_gain_baseline"],
         "equivalent_tax_rate_scenario": bellman_age.at_gain_share(
-            schedules.reform_tax_on_deferred_gain_by_gain_share,
+            schedules["reform_tax_on_deferred_gain_by_gain_share"],
             scenario_gain_share,
         ),
         "conversion_inflow": conversion_inflow,
@@ -460,12 +443,12 @@ def run_stock_recurrence(
             f"the aging and heir operators must both be {n_ages} by {n_ages} "
             f"to match the {n_ages} age cells the baseline carries"
         )
-    if schedules.reform_turnover.shape != (n_ages, n_years):
+    if schedules.reform_turnover.shape != (n_years, n_ages):
         raise ValueError(
             "the schedule bundle is solved over "
-            f"{schedules.reform_turnover.shape[0]} ages and "
-            f"{schedules.reform_turnover.shape[1]} years, but the "
-            f"baseline cells cover {n_ages} ages and {n_years} years"
+            f"{schedules.reform_turnover.shape[0]} years and "
+            f"{schedules.reform_turnover.shape[1]} ages, but the "
+            f"baseline cells cover {n_years} years and {n_ages} ages"
         )
     policy = schedules.reform_policy_by_gain_share
     if policy.ndim != 3 or policy.shape[:2] != (n_years, n_ages):
@@ -478,7 +461,7 @@ def run_stock_recurrence(
     if corporate_gain_debit is None:
         corporate_gain_debit = jnp.zeros((n_years, n_ages))
 
-    by_year = schedule_by_year(schedules)
+    schedule_years = {name: getattr(schedules, name) for name in _SCHEDULE_SCAN_FIELDS}
 
     if priced_conversions is not None:
         conversions = priced_conversions.by_household_leg
@@ -492,13 +475,18 @@ def run_stock_recurrence(
     def one_year(stock_change_entering, year):
         baseline_year, schedules_year, inflow_year, debit_year = year
         turnover, gain_share = turnover_this_year(
-            stock_change_entering, schedules_year
+            stock_change_entering,
+            reform_policy_by_gain_share=schedules_year["reform_policy_by_gain_share"],
+            long_run_turnover_scale=schedules_year["long_run_turnover_scale"],
+            retiming_turnover_shift=schedules_year["retiming_turnover_shift"],
+            baseline_gain_stock=schedules_year["baseline_gain_stock"],
+            baseline_asset_value=schedules_year["baseline_asset_value"],
         )
         step = step_stock(
             stock_change_entering=stock_change_entering,
             baseline=baseline_year,
             scenario_turnover=turnover,
-            routed_to_heirs_share=schedules_year.death_share_routed_to_heirs,
+            routed_to_heirs_share=schedules_year["death_share_routed_to_heirs"],
             conversion_inflow=inflow_year,
             aging=aging,
             heirs=heirs,
@@ -518,7 +506,7 @@ def run_stock_recurrence(
     _, (cell_tables, stock_change_end_of_year) = lax.scan(
         one_year,
         start,
-        (baseline, by_year, conversion_inflow, corporate_gain_debit),
+        (baseline, schedule_years, conversion_inflow, corporate_gain_debit),
     )
 
     return StockRecurrenceResult(

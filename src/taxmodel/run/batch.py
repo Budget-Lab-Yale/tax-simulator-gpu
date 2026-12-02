@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import time
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -47,8 +48,29 @@ MADE_BY_THE_MODEL = {
 }
 # Frame-step columns written to the output with the chain's own columns.
 FRAME_STEP_OUTPUTS = ("salt_workaround_part", "salt_workaround_scorp", "kg_lt_cpi_ratio", "net_worth")
-# Law values written to the manifest, one per filing status (single, joint, separate, head of household).
-MANIFEST_LAW_VALUES = ("std.value", "item.salt_limit", "ctc.need_ssn", "ctc.value_young1", "amt.exempt")
+# Law values written to the manifest, one per filing status (single, joint,
+# separate, head of household). Each entry maps the manifest key to the
+# calculator group and field on `YearLaw`.
+MANIFEST_LAW_VALUES: dict[str, tuple[str, str]] = {
+    "std.value": ("std_ded", "value"),
+    "item.salt_limit": ("item_ded", "salt_limit"),
+    "ctc.need_ssn": ("ctc", "need_ssn"),
+    "ctc.value_young1": ("ctc", "value_young1"),
+    "amt.exempt": ("amt", "exempt"),
+}
+
+
+def manifest_law_values(calculator: Any) -> dict[str, list[float]]:
+    """Read the manifest's filing-status law values from a bound calculator law."""
+    return {
+        key: [
+            float(v)
+            for v in np.asarray(
+                getattr(getattr(calculator, group), attr)
+            ).ravel()
+        ]
+        for key, (group, attr) in MANIFEST_LAW_VALUES.items()
+    }
 
 
 def file_sha256(path: str) -> str:
@@ -147,7 +169,7 @@ def main(argv=None) -> None:
     else:
         growth, index_source = provenance.index_series()
     scenario = provenance.load_scenario([a.year], alternative=a.alternative, growth=growth)
-    series = law_by_year.bind_annual_laws(scenario.values, scenario.years, scenario.law_table, [a.year])
+    series = law_by_year.bind_annual_laws(scenario.values, scenario.years, [a.year])
     annual = series.by_year[0]
     double_run = statutory_order.charity_double_run_applies(annual.calculator)
     builder = build_frame.make_frame_builder(scenario.indexes, scenario.cluster_death_weight_cap)
@@ -192,8 +214,7 @@ def main(argv=None) -> None:
 
     nan = {k: int(out[k].isna().sum()) for k in out.columns if out[k].isna().any()}
     out.to_parquet(a.out, index=False)
-    law_values = {k: [float(v) for v in np.asarray(annual.frame_columns[k]).ravel()]
-                  for k in MANIFEST_LAW_VALUES if k in annual.frame_columns}
+    law_values = manifest_law_values(annual.calculator)
     manifest = {"commit": a.commit, "taxmodel_from": where, "jax": jax.__version__,
                 "devices": [str(d) for d in jax.devices()], "law_year": a.year, "alternative": a.alternative,
                 "draw_seed": "all draws zero" if a.zero_draws else seed, "records": n, "input": os.path.realpath(a.records),

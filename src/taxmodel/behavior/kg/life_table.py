@@ -55,10 +55,10 @@ PROBABILITY_OF_DEATH_COLUMN = 2
 
 
 def mortality_above_the_top_code(years: Sequence[int]) -> np.ndarray:
-    """The chance of dying within the year, by age and calendar year.
+    """The chance of dying within the year, by calendar year and age.
 
-    Returns an array with one row per age from 81 through 119 and one column
-    per year in `years`, in the order given. Each entry is the average of the
+    Returns an array with one row per year in `years` (in the order given) and
+    one column per age from 81 through 119. Each entry is the average of the
     male and female probability.
 
     Every age and year asked for has to be in both tables. A gap is an error:
@@ -68,15 +68,15 @@ def mortality_above_the_top_code(years: Sequence[int]) -> np.ndarray:
     ages = list(range(FIRST_AGE_ABOVE_TOP_CODE, OLDEST_AGE + 1))
     years = [int(year) for year in years]
 
-    male = _read_one_table(MALE_LIFE_TABLE, ages, years)
-    female = _read_one_table(FEMALE_LIFE_TABLE, ages, years)
+    male = _read_one_table(MALE_LIFE_TABLE, years, ages)
+    female = _read_one_table(FEMALE_LIFE_TABLE, years, ages)
     return 0.5 * male + 0.5 * female
 
 
 def _read_one_table(
-    path: str | Path, ages: Sequence[int], years: Sequence[int]
+    path: str | Path, years: Sequence[int], ages: Sequence[int]
 ) -> np.ndarray:
-    """One published table, cut down to the ages and years asked for."""
+    """One published table, cut down to the years and ages asked for."""
     raw = pd.read_csv(path, skiprows=LEADING_TEXT_LINES)
     table = pd.DataFrame(
         {
@@ -86,14 +86,14 @@ def _read_one_table(
                 float
             ),
         }
-    ).set_index(["age", "year"])["probability_of_death"]
+    ).set_index(["year", "age"])["probability_of_death"]
 
-    wanted = pd.MultiIndex.from_product([ages, years], names=["age", "year"])
+    wanted = pd.MultiIndex.from_product([years, ages], names=["year", "age"])
     missing = wanted.difference(table.index)
     if len(missing) > 0:
         first = missing[0]
         raise ValueError(
-            f"{path} has no mortality rate for age {first[0]} in {first[1]} "
-            f"({len(missing)} age-year combinations are missing in all)"
+            f"{path} has no mortality rate for age {first[1]} in {first[0]} "
+            f"({len(missing)} year-age combinations are missing in all)"
         )
-    return table.reindex(wanted).to_numpy().reshape(len(ages), len(years))
+    return table.reindex(wanted).to_numpy().reshape(len(years), len(ages))

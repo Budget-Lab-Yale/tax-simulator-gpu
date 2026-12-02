@@ -183,7 +183,7 @@ def wire(scenario, reform: provenance.Scenario | None = None):
     )
     # The behavioral prices are left out: these tests score no behavioral
     # response, and the gradient passes are what would make them expensive.
-    taxes, _prices, _shared, _double_run = make_calculators(
+    taxes, _prices, _shared, estate_calculator, _double_run = make_calculators(
         reform_series.by_year, YEARS, scenario.estate_params
     )
 
@@ -194,11 +194,20 @@ def wire(scenario, reform: provenance.Scenario | None = None):
     builder = build_frame.make_frame_builder(
         scenario.indexes, scenario.cluster_death_weight_cap
     )
-    return builder, reform_series.stacked, baseline_series.stacked, taxes, prices
+    return (
+        builder,
+        reform_series.stacked,
+        baseline_series.stacked,
+        taxes,
+        prices,
+        estate_calculator,
+    )
 
 
 def run(scenario, population, saving_share: float, reform=None):
-    builder, reform_laws, baseline_laws, taxes, prices = wire(scenario, reform)
+    builder, reform_laws, baseline_laws, taxes, prices, estate_calculator = wire(
+        scenario, reform
+    )
     return run_one_scenario(
         population,
         reform_laws,
@@ -208,6 +217,7 @@ def run(scenario, population, saving_share: float, reform=None):
         frame_builder=builder,
         tax_calculator=taxes,
         price_calculator=prices,
+        estate_calculator=estate_calculator,
     )
 
 
@@ -217,7 +227,7 @@ def run(scenario, population, saving_share: float, reform=None):
 
 
 def test_the_raw_branch_is_exactly_the_jax_frame_steps(scenario, population):
-    builder, _reform, _baseline, _taxes, _prices = wire(scenario)
+    builder, _reform, _baseline, _taxes, _prices, _estate = wire(scenario)
     raw = one_year.population_arrays_for_years(population, YEARS)
     first_year = {name: value[0] for name, value in raw.items()}
     law = stacked_annual_laws(scenario, scenario, YEARS)[0].by_year[0].for_records(
@@ -247,7 +257,7 @@ def test_the_raw_branch_is_exactly_the_jax_frame_steps(scenario, population):
 
 
 def test_the_raw_branch_carries_no_income_adjustment(scenario, population):
-    builder, _reform, _baseline, _taxes, _prices = wire(scenario)
+    builder, _reform, _baseline, _taxes, _prices, _estate = wire(scenario)
     raw = one_year.population_arrays_for_years(population, YEARS)
     first_year = {name: value[0] for name, value in raw.items()}
     law = stacked_annual_laws(scenario, scenario, YEARS)[0].by_year[0].for_records(
@@ -262,7 +272,7 @@ def test_the_raw_branch_carries_no_income_adjustment(scenario, population):
 def test_the_flows_branch_carries_both_dollar_columns_exactly_once(
     scenario, population
 ):
-    builder, _reform, _baseline, _taxes, _prices = wire(scenario)
+    builder, _reform, _baseline, _taxes, _prices, _estate = wire(scenario)
     raw = one_year.population_arrays_for_years(population, YEARS)
     first_year = {name: value[0] for name, value in raw.items()}
     law = stacked_annual_laws(scenario, scenario, YEARS)[0].by_year[0].for_records(
@@ -281,7 +291,7 @@ def test_the_flows_branch_carries_both_dollar_columns_exactly_once(
 
 
 def test_the_wealth_channel_columns_survive_the_adapter(scenario, population):
-    builder, _reform, _baseline, _taxes, _prices = wire(scenario)
+    builder, _reform, _baseline, _taxes, _prices, _estate = wire(scenario)
     raw = one_year.population_arrays_for_years(population, YEARS)
     first_year = {name: value[0] for name, value in raw.items()}
     law = stacked_annual_laws(scenario, scenario, YEARS)[0].by_year[0].for_records(
@@ -326,7 +336,7 @@ def test_the_validity_mask_is_honored(scenario):
     )
     population = population_from_frames(frames, universe)
 
-    builder, _reform, _baseline, _taxes, _prices = wire(scenario)
+    builder, _reform, _baseline, _taxes, _prices, _estate = wire(scenario)
     raw = one_year.population_arrays_for_years(population, YEARS)
     second_year = {name: value[1] for name, value in raw.items()}
     law = stacked_annual_laws(scenario, scenario, YEARS)[0].by_year[0].for_records(

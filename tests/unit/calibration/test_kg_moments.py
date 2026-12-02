@@ -48,7 +48,7 @@ def long_baseline_economy(n_years: int = WINDOW_YEARS):
         if value.ndim == 2 and value.shape[0] == value.shape[1]:
             return value  # the aging and heir operators are square, not yearly
         if value.ndim == 2:
-            return jnp.tile(value[:, :1], (1, n_years))
+            return jnp.tile(value[:1, :], (n_years, 1))
         return jnp.tile(value[:1], (n_years,))
 
     stretched = {
@@ -79,7 +79,7 @@ def test_the_builder_raises_the_rate_from_the_third_year():
     baseline_rate = scenarios.permanent_shock.marginal_rate_baseline
     permanent_rate = scenarios.permanent_shock.marginal_rate_reform
 
-    rise = np.asarray(permanent_rate - baseline_rate)[0]
+    rise = np.asarray(permanent_rate - baseline_rate)[:, 0]
     assert rise[0] == pytest.approx(0.0)
     assert rise[1] == pytest.approx(0.0)
     assert rise[2] == pytest.approx(targets.PERMANENT_SHOCK_SIZE)
@@ -182,8 +182,8 @@ def test_dividing_by_the_measured_rate_change_makes_shock_size_almost_cancel():
 
     # The same five points, but only on the three oldest cells — the ones
     # holding most of the stock, standing in for a top-bracket-only reform.
-    ages = jnp.arange(baseline.marginal_rate_baseline.shape[0])[:, None]
-    years = jnp.arange(baseline.marginal_rate_baseline.shape[1])[None, :]
+    years = jnp.arange(baseline.marginal_rate_baseline.shape[0])[:, None]
+    ages = jnp.arange(baseline.marginal_rate_baseline.shape[1])[None, :]
     top_only = baseline.marginal_rate_baseline + jnp.where(
         (ages >= 2) & (years >= kg_moments.EFFECTIVE_YEAR_OFFSET),
         targets.PERMANENT_SHOCK_SIZE,

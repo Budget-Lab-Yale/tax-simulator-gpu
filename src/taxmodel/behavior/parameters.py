@@ -13,9 +13,8 @@ only in a parameter value have the same array shapes and share one compiled
 program.
 
 A margin a scenario leaves out of its behavior.yaml gets its neutral values:
-the module's defaults with the ``zero_response`` values from its
-manifest laid over them. At those values the module returns its columns
-unchanged.
+the module's defaults with its ``ZERO_RESPONSE`` values laid over them. At
+those values the module returns its columns unchanged.
 """
 
 from __future__ import annotations
@@ -37,31 +36,21 @@ BehaviorParameters = dict[str, dict[str, Any]]
 def neutral_values(family: str) -> dict[str, float]:
     """The parameter values at which one margin's module computes no response.
 
-    These are the module's defaults with its manifest's
-    ``zero_response`` values laid over them. A module that declares no
-    zero-response values cannot be run at neutral, so the missing declaration
-    is an error.
+    These are the module's ``DEFAULTS`` with its ``ZERO_RESPONSE`` values laid
+    over them, excluding parameters supplied by the run or compiled law.
     """
 
-    _function, manifest, defaults = loader.import_family(family)
+    step = loader.response_step(family)
     supplied_by_the_run = behavior_config.RUN_SUPPLIED_PARAMS.get(family, ())
     values = {
         name: value
-        for name, value in defaults.items()
+        for name, value in step.defaults.items()
         if name not in supplied_by_the_run
     }
-    zeroing = manifest.get("zero_response")
-    if zeroing is None:
-        raise loader.ManifestError(
-            f'behavior module "{manifest.get("name", family)}" does not '
-            "declare the parameter values that make it compute no response, "
-            f"so the `{family}` margin cannot run at neutral for a scenario "
-            "that leaves it out."
-        )
     values.update(
         {
             name: value
-            for name, value in zeroing.items()
+            for name, value in step.zero_response.items()
             if name not in supplied_by_the_run
         }
     )

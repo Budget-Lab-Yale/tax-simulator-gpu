@@ -25,9 +25,9 @@ DISCOUNT_FACTOR = 1.0 / 1.04
 
 
 def _matrix(value):
-    """One number, or one number per age, spread over every year."""
+    """One number, or one number per age, spread over every year, [year, age]."""
     return np.broadcast_to(
-        np.asarray(value, dtype=np.float64).reshape(-1, 1), (N_AGES, N_YEARS)
+        np.asarray(value, dtype=np.float64).reshape(1, -1), (N_YEARS, N_AGES)
     ).copy()
 
 
@@ -99,15 +99,15 @@ def _turnover_the_condition_asks_for(
     survivor_weight = (
         inputs.discount_factor_by_year[year]
         * growth
-        * (1.0 - inputs.mortality[age, year])
+        * (1.0 - inputs.mortality[year, age])
     )
-    death_weight = inputs.discount_factor_by_year[year] * inputs.mortality[age, year]
+    death_weight = inputs.discount_factor_by_year[year] * inputs.mortality[year, age]
 
     # A household that dies during the year is taxed under that year's law.
-    charity = inputs.charity_probability[age, year]
-    routed = inputs.death_share_routed_to_heirs[age, year]
-    taxed = inputs.death_share_taxed_at_death[age, year]
-    death_rate = inputs.tax_rate[age, year]
+    charity = inputs.charity_probability[year, age]
+    routed = inputs.death_share_routed_to_heirs[year, age]
+    taxed = inputs.death_share_taxed_at_death[year, age]
+    death_rate = inputs.tax_rate[year, age]
 
     heir_value = np.asarray(inputs.heir_operator)[age] @ next_value
     gain_share_at_death = (1.0 - turnover) * gain_share
@@ -122,7 +122,7 @@ def _turnover_the_condition_asks_for(
         -survivor_weight * gain_share / growth * _slope(survivor, next_gain)
         + death_weight * death_slope
     )
-    base = 1.0 - inputs.tax_rate[age, year] * gain_share + continuation_slope
+    base = 1.0 - inputs.tax_rate[year, age] * gain_share + continuation_slope
     return desired * max(base, 0.0) ** ETA
 
 
@@ -136,21 +136,16 @@ def _check_first_order_condition(inputs, solution, value_by_year):
     """
     import jax.numpy as jnp
 
-    from taxmodel.behavior.kg.bellman_age import (
-        _year_column,
-        _year_columns,
-        _year_layer,
-    )
+    from taxmodel.behavior.kg.bellman_age import _year_layer, _year_slice
 
     desired = np.asarray(solution.desired_turnover)
     grid = np.linspace(0.0, 1.0, GRID_POINTS)
-    columns = _year_columns(inputs)
     worst = 0.0
     for year in range(N_YEARS - 1):
         _, policy = _year_layer(
             jnp.asarray(value_by_year[year + 1]),
-            _year_column(columns, year),
-            jnp.asarray(desired[:, year]),
+            _year_slice(inputs, year),
+            jnp.asarray(desired[year]),
             ETA,
             jnp.asarray(inputs.saving_profile),
             inputs.appreciation,
@@ -169,7 +164,7 @@ def _check_first_order_condition(inputs, solution, value_by_year):
                     age,
                     year,
                     gain_share,
-                    desired[age, year],
+                    desired[year, age],
                     chosen,
                 )
                 worst = max(worst, abs(asked - chosen) / chosen)
@@ -255,14 +250,14 @@ def test_marginal_tax_read_off_baseline_matches_the_grid():
     step = 1.0 / (GRID_POINTS - 1)
 
     year = 2
-    at_baseline = at_gain_share(grid[year], baseline_share[:, year])
+    at_baseline = at_gain_share(grid[year], baseline_share[year])
     np.testing.assert_allclose(
         at_baseline,
-        np.asarray(solution.marginal_tax_on_deferred_gain)[:, year],
+        np.asarray(solution.marginal_tax_on_deferred_gain)[year],
         atol=1e-12,
     )
 
-    shifted = baseline_share[:, year] + 0.3
+    shifted = baseline_share[year] + 0.3
     assert np.all(shifted + step <= 1.0)
     at_shifted = np.asarray(at_gain_share(grid[year], shifted))
     central_difference = np.array(
@@ -301,7 +296,7 @@ def test_certain_death_into_a_clean_heir_gives_the_closed_form():
     desired = 0.2
 
     def by_year(first, later):
-        return np.column_stack(
+        return np.vstack(
             [np.full(N_AGES, first)] + [np.full(N_AGES, later)] * (years - 1)
         )
 
@@ -309,13 +304,13 @@ def test_certain_death_into_a_clean_heir_gives_the_closed_form():
         # Nobody after the first year dies, so the value function in those
         # years does not depend on the gain share: nothing is taxed there.
         mortality=by_year(1.0, 0.0),
-        tax_rate=np.full((N_AGES, years), tax_rate),
-        death_share_forgiven=np.zeros((N_AGES, years)),
-        death_share_routed_to_heirs=np.zeros((N_AGES, years)),
-        death_share_taxed_at_death=np.ones((N_AGES, years)),
-        charity_probability=np.zeros((N_AGES, years)),
-        baseline_gain_share=np.tile(gain_shares[:, None], (1, years)),
-        baseline_turnover=np.full((N_AGES, years), 0.05),
+        tax_rate=np.full((years, N_AGES), tax_rate),
+        death_share_forgiven=np.zeros((years, N_AGES)),
+        death_share_routed_to_heirs=np.zeros((years, N_AGES)),
+        death_share_taxed_at_death=np.ones((years, N_AGES)),
+        charity_probability=np.zeros((years, N_AGES)),
+        baseline_gain_share=np.tile(gain_shares[None, :], (years, 1)),
+        baseline_turnover=np.full((years, N_AGES), 0.05),
         heir_operator=np.full((N_AGES, N_AGES), 1.0 / N_AGES),
         discount_factor_by_year=np.full(years, DISCOUNT_FACTOR),
         appreciation=APPRECIATION,
@@ -323,14 +318,12 @@ def test_certain_death_into_a_clean_heir_gives_the_closed_form():
     )
     # The first year sells at a desired pace of 0.2; every later year is held
     # at a pace of effectively zero, so its value is flat.
-    desired_turnover = np.column_stack(
-        [np.full(N_AGES, desired)] + [np.full(N_AGES, 1e-12)] * (years - 1)
-    )
+    desired_turnover = by_year(desired, 1e-12)
     solution = solve_selling_choice(
         inputs, ETA, desired_turnover, gain_grid_points=GRID_POINTS
     )
     expected = desired * (1.0 - tax_rate * gain_shares * (1.0 - DISCOUNT_FACTOR)) ** ETA
-    assert np.allclose(np.asarray(solution.turnover)[:, 0], expected, atol=1e-9)
+    assert np.allclose(np.asarray(solution.turnover)[0], expected, atol=1e-9)
 
 
 def test_selling_responds_to_the_tax_rate_and_to_the_treatment_at_death():
@@ -380,17 +373,17 @@ def test_the_death_branch_is_priced_under_the_law_of_the_year_of_death():
     desired = 0.2
 
     def by_year(first, later):
-        return np.column_stack([np.full(N_AGES, first), np.full(N_AGES, later)])
+        return np.vstack([np.full(N_AGES, first), np.full(N_AGES, later)])
 
     inputs = AgeGainInputs(
         mortality=by_year(1.0, 0.0),
-        tax_rate=np.full((N_AGES, years), tax_rate),
+        tax_rate=np.full((years, N_AGES), tax_rate),
         death_share_forgiven=by_year(1.0, 0.0),
-        death_share_routed_to_heirs=np.zeros((N_AGES, years)),
+        death_share_routed_to_heirs=np.zeros((years, N_AGES)),
         death_share_taxed_at_death=by_year(0.0, 1.0),
-        charity_probability=np.zeros((N_AGES, years)),
-        baseline_gain_share=np.tile(gain_shares[:, None], (1, years)),
-        baseline_turnover=np.full((N_AGES, years), 0.05),
+        charity_probability=np.zeros((years, N_AGES)),
+        baseline_gain_share=np.tile(gain_shares[None, :], (years, 1)),
+        baseline_turnover=np.full((years, N_AGES), 0.05),
         heir_operator=np.full((N_AGES, N_AGES), 1.0 / N_AGES),
         discount_factor_by_year=np.full(years, DISCOUNT_FACTOR),
         appreciation=APPRECIATION,
@@ -402,7 +395,7 @@ def test_the_death_branch_is_priced_under_the_law_of_the_year_of_death():
     )
     stepped_up = desired * (1.0 - tax_rate * gain_shares) ** ETA
     deemed = desired * (1.0 - tax_rate * gain_shares * (1.0 - DISCOUNT_FACTOR)) ** ETA
-    chosen = np.asarray(solution.turnover)[:, 0]
+    chosen = np.asarray(solution.turnover)[0]
     assert np.allclose(chosen, stepped_up, atol=1e-9)
     assert np.all(np.abs(chosen - deemed) > 1e-4)
 
@@ -420,10 +413,10 @@ def test_saving_profile_keeps_the_household_on_the_fitted_gain_share_curve():
     assert np.all(saving >= 0.0)
 
     fitted = np.polyval(
-        np.polyfit(np.arange(N_AGES, dtype=float), gain_share.mean(axis=1), 3),
+        np.polyfit(np.arange(N_AGES, dtype=float), gain_share.mean(axis=0), 3),
         np.arange(N_AGES, dtype=float),
     )
-    landed = ((1.0 - turnover.mean(axis=1)[:-1]) * fitted[:-1] + APPRECIATION) / (
+    landed = ((1.0 - turnover.mean(axis=0)[:-1]) * fitted[:-1] + APPRECIATION) / (
         1.0 + APPRECIATION + saving[:-1]
     )
     assert np.allclose(landed, fitted[1:])

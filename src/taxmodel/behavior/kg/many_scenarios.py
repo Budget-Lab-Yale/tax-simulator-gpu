@@ -151,7 +151,7 @@ class ScenarioLaw:
 class ScenarioPrices:
     """One scenario's age-cell prices and calibrated numbers.
 
-    The rate matrices are shaped [cell, year] on the stock's own 18-to-80 age
+    The rate matrices are shaped [year, age] on the stock's own 18-to-80 age
     grid; they are the compiled program's exported cell sums, divided out
     (``years/gains_solve.py``). The frozen solve reads none of them and
     passes zeros.
@@ -437,11 +437,11 @@ def scenario_schedule_inputs(
 
     Everything the schedule solver reads for one scenario and nothing solved
     yet: the mix of death regimes averaged over each cell's asset classes, the
-    cell prices, and the population's own cells, turned age by year and
-    stretched onto the solver's longer age grid. The batched solve calls this
-    for every scenario inside its compiled program; the calibrate command
-    calls it once, on the host, because it measures its moments on the inputs
-    and solves the selling choice itself under the numbers it is fitting.
+    cell prices, and the population's own cells, stretched onto the solver's
+    longer age grid. The batched solve calls this for every scenario inside its
+    compiled program; the calibrate command calls it once, on the host, because
+    it measures its moments on the inputs and solves the selling choice itself
+    under the numbers it is fitting.
     """
 
     population = shared.population_cells
@@ -454,25 +454,17 @@ def scenario_schedule_inputs(
         law.becomes_by_class,
     )
     death_shares = regime.DeathShares(
-        forgiven=forgiven.T,
-        routed_to_heirs=routed.T,
-        taxed_at_death=taxed.T,
-    )
-
-    prepass_result = prepass.PrepassResult(
-        cells=baseline_cells(population),
-        marginal_rate_baseline=prices.marginal_rate_baseline,
-        marginal_rate_reform=prices.marginal_rate_reform,
-        marginal_rate_reform_law_only=prices.marginal_rate_reform_law_only,
-        gain_by_asset_class=population.gain_by_asset_class,
-        tracked_asset_value=population.tracked_asset_value,
-        gain_at_stake_by_asset_class=cells.gain_at_stake_by_asset_class,
-        corporate_exposed_value=cells.corporate_exposed_value,
+        forgiven=forgiven,
+        routed_to_heirs=routed,
+        taxed_at_death=taxed,
     )
 
     return schedule_inputs_for_run(
-        prepass_result,
+        population,
         death_shares,
+        marginal_rate_baseline=prices.marginal_rate_baseline,
+        marginal_rate_reform=prices.marginal_rate_reform,
+        marginal_rate_reform_law_only=prices.marginal_rate_reform_law_only,
         discount_factor_by_year=shared.discount_factor_by_year,
         mortality_above_top_code=shared.mortality_above_top_code,
         operators=(shared.aging_operator, shared.heir_operator),

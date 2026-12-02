@@ -27,7 +27,6 @@ from typing import Any
 
 import yaml
 
-from taxmodel.behavior import loader as behavior_loader
 from taxmodel.behavior.config import BehaviorConfigError, read_behavior_leg
 from taxmodel.config import law_stacks, leg_or_none
 from taxmodel.config import manifest as manifest_module
@@ -381,36 +380,14 @@ def _read_detail_specs(
 
 
 def check_behavior_legs(plan: RunPlan) -> None:
-    """Check the behavior chain and every leg this run reads, before it runs.
+    """Validate every behavior leg this runscript names before compiling.
 
-    There are two checks.
-
-    First the chain. Every scenario runs the same behavioral margins, so the
-    modules are checked once: that each can be imported, that every marginal
-    rate it declares is a rate this model computes, and that it names a
-    family, which the loader needs to order the responses. The frame's columns
-    are not checked here, since the frame does not exist until the run builds
-    it; a module reading a column nobody carries is caught where the chain is
-    composed.
-
-    Then each behavior leg the runscript names. Reading the leg refuses an
-    unknown margin, an unknown parameter name, or a margin turned on without
-    one of its parameters. Every leg's complaint is collected into one message
-    before anything compiles.
+    Reading each leg refuses an unknown margin, an unknown parameter name, or
+    a margin turned on without one of its parameters. It also refuses legs
+    that enable entity shifting without binding ``kg_dynamics``. Every leg's
+    problems are collected into one error message.
     """
-    from taxmodel.taxes import marginal_rates
-
-    computed_rates = set(marginal_rates.priced_rate_names())
     problems: list[str] = []
-
-    for entry in behavior_loader.chain_entries():
-        manifest = entry["manifest"]
-        name = manifest.get("name", "<unnamed module>")
-        # No frame exists yet, so only the prices and the family are checked.
-        for problem in behavior_loader.manifest_problems(
-            manifest, None, computed_rates
-        ):
-            problems.append(f'the behavior module "{name}" {problem}')
 
     for behavior in sorted({spec.behavior for spec in plan.scenarios}):
         try:
@@ -432,7 +409,7 @@ def check_behavior_legs(plan: RunPlan) -> None:
             )
 
     if problems:
-        raise behavior_loader.ManifestError(
+        raise BehaviorConfigError(
             "this runscript cannot run its behavioral responses:\n  - "
             + "\n  - ".join(problems)
         )

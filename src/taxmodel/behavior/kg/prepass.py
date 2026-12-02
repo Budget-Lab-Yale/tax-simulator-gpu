@@ -85,7 +85,7 @@ from .applier import (
     in_the_gains_cells,
     taxable_shares_if_widowed_or_not,
 )
-from .stock_inputs import KG_AGE_MIN, KG_N_AGES, BaselineCells
+from .stock_inputs import KG_AGE_MIN, KG_N_AGES
 
 Array = jnp.ndarray
 Records = Mapping[str, Array]
@@ -746,35 +746,3 @@ def marginal_rate_cell_sums(
         rate_times_holdings=_sum_by_cell(row, holdings * rate, n_ages),
         holdings=_sum_by_cell(row, holdings, n_ages),
     )
-
-
-# ---------------------------------------------------------------------------
-# The whole pre-pass, every year at once
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class PrepassResult:
-    """Everything the pre-pass produces, for every year of the run.
-
-    ``cells`` is what the stock recurrence reads, laid out year by age because
-    the recurrence scans over years.  The rate matrices are laid out age by
-    year, because that is the shape the schedule solver's ``ScheduleInputs``
-    takes.  ``gain_by_asset_class`` is [year, age, class] and
-    ``corporate_exposed_value`` [year, age].
-
-    The rate matrices are on the stock's own 18-to-80 grid.  The realization
-    choice is solved over a longer grid that runs to 119, where the life tables
-    reach certain death; ``inputs.extend_to_choice_grid`` stretches these onto
-    it, holding each rate at its age-80 value.  The caller does that step, since
-    mortality supplies a tail of its own.
-    """
-
-    cells: BaselineCells
-    marginal_rate_baseline: Array
-    marginal_rate_reform: Array
-    marginal_rate_reform_law_only: Array
-    gain_by_asset_class: Array
-    tracked_asset_value: Array
-    gain_at_stake_by_asset_class: Array
-    corporate_exposed_value: Array

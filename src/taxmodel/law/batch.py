@@ -4,24 +4,11 @@ Scenarios that run in one compiled program must pass their laws as arguments
 of identical shape. `compile_batch` compiles a list of laws together and
 gives them one layout.
 
-Filing status is already uniform: every compiled law holds every parameter as
-its four filing-status values, whether or not the four differ
-(`taxes/law_for_calculators.py`).
-
-Two aspects of a compiled law's layout depend on the law:
-
-  The set of levers. A reform can create a lever baseline law does not have.
-  A law without the lever carries it as NaN.
-
-  The number of brackets a schedule fills. Every schedule is compiled
-  MAX_BRACKETS slots wide, so this changes no array the calculators read. It
-  does change the wide law table the frame layer joins onto records, whose
-  columns are numbered one per bracket the law fills. In a batch, every law's
-  table gets as many columns as the widest law fills.
-
-Widening a law's layout changes nobody's tax under that law. Each place a
-shape can widen carries a comment saying why, and
-`tests/unit/law/test_batch.py` has one test per reason.
+Filing status and bracket slots are uniform across laws: every compiled law
+holds every parameter across all four filing statuses and MAX_BRACKETS slots.
+The set of levers can vary across laws, because a reform can create a lever
+that baseline law does not have. A law without that lever carries it as NaN so
+every law in the batch shares the same field list.
 
 A batch must also agree on the decisions taken in Python before the
 calculator chain is traced, because those change which functions run. There
@@ -44,17 +31,26 @@ from .compile import FILING_STATUSES, MAX_BRACKETS, CompiledLaw, compile_resolve
 from .errors import LawError
 from .indexation import IndexTable
 
-# The law columns the frame layer reads by their unnumbered names in
-# `frame/steps_jax.py`. A batch that would give one of these a numbered column
-# is refused.
-FRAME_LAW_COLUMNS_READ_BY_NAME: tuple[str, ...] = (
+# The scalar law parameters held on `AnnualLaw.frame_columns` and joined onto
+# the household frame by `frame/steps_jax.py` (plus `corp.rate`, which
+# `years/worlds.py` also reads off the baseline law object for entity shifting).
+FRAME_LAW_COLUMNS: tuple[str, ...] = (
+    "agi.auto_int_ded_limit",
     "amt.exempt",
+    "below.ot_ded_limit",
+    "below.tip_ded_limit",
+    "corp.rate",
     "filing.repeal_hoh",
     "item.salt_limit",
     "item.salt_workaround_allowed_non_sstb",
     "item.salt_workaround_allowed_part",
     "item.salt_workaround_allowed_sstb",
 )
+
+# `filing.repeal_hoh` is optional so minimal test laws can omit it (padded to
+# NaN inside a batch and defaulted to zero when absent; `steps_jax.py` tests
+# `== 1`, so both NaN and zero leave head-of-household status intact).
+OPTIONAL_FRAME_LAW_COLUMNS: frozenset[str] = frozenset({"filing.repeal_hoh"})
 
 # The two compiled fields that decide whether a filer may choose where to
 # report a charitable gift. `charity_double_run_applies` in
@@ -68,9 +64,9 @@ class CompiledBatch:
     """Laws compiled to one layout.
 
     `laws` are the compiled laws in the order they were asked for, each
-    carrying the shared layout. `charity_double_run` says, law by law, whether
-    the law makes the model compute the 1040 twice for the charitable choice.
-    Laws that agree can share a compiled program.
+    carrying the shared field set. `charity_double_run` says, law by law,
+    whether the law makes the model compute the 1040 twice for the charitable
+    choice. Laws that agree can share a compiled program.
     """
 
     laws: tuple[CompiledLaw, ...]
@@ -88,8 +84,8 @@ def compile_batch(
     """Compile a list of resolved laws to one layout they all share.
 
     The arguments through `lint_scope` are passed to `compile_resolved`, which
-    compiles each law. This function then gives the laws a shared layout and
-    answers the charitable double-run question for each.
+    compiles each law. This function then aligns their field sets and answers
+    the charitable double-run question for each.
     """
     if not resolved_laws:
         raise LawError("a batch needs at least one law")
@@ -99,38 +95,14 @@ def compile_batch(
         for resolved in resolved_laws
     ]
 
-    laws = _give_every_law_the_same_fields(laws)
-    table_slots = _shared_table_slots(laws)
-    _refuse_to_renumber_columns_the_frame_reads(laws, table_slots)
-
-    shared = tuple(replace(law, table_slots=dict(table_slots)) for law in laws)
+    shared = tuple(_give_every_law_the_same_fields(laws))
     double_run = tuple(charity_double_run(law) for law in shared)
     return CompiledBatch(laws=shared, charity_double_run=double_run)
 
 
 # --------------------------------------------------------------------------
-# The two layout decisions
+# Shared field set
 # --------------------------------------------------------------------------
-
-
-def _shared_table_slots(laws: Sequence[CompiledLaw]) -> dict[str, int]:
-    """The number of columns each field takes in every law's wide table.
-
-    Each field gets the widest slot count any law in the batch fills, so the
-    whole batch has one column set.
-
-    The widening changes no tax. A schedule is compiled MAX_BRACKETS slots
-    wide however many brackets the law creates, and the slots the law does not
-    create hold NaN. The schedule readers in taxes/calc/_schedules.py count a
-    slot as part of the schedule only where both its threshold and its rate
-    are present. In the wide law table, a numbered column beyond the brackets
-    a law creates is NaN, and the frame layer reads only the columns it names.
-    """
-    slots: dict[str, int] = {}
-    for law in laws:
-        for name, spec in law.schema.items():
-            slots[name] = max(slots.get(name, 0), spec.slots_used)
-    return slots
 
 
 def _give_every_law_the_same_fields(
@@ -143,9 +115,11 @@ def _give_every_law_the_same_fields(
     mapper can leave a law without a field the other laws have. The law that
     lacks the lever carries it as NaN.
 
-    A missing field that some calculator reads is refused, since a calculator
-    handed NaN produces a NaN tax. Padding is applied only to levers no
-    calculator reads.
+    A missing field read by a calculator or required on the household frame is
+    refused, since padding it with NaN would produce wrong taxes (for example,
+    a NaN `item.salt_limit` fails the infinity check and enables the SALT
+    workaround). Padding is applied only to levers no calculator or frame step
+    requires.
 
     Every law comes back with its fields in one order: the first law's, with
     levers only later laws have appended.
@@ -159,18 +133,20 @@ def _give_every_law_the_same_fields(
         for name in law.schema:
             field_order.setdefault(name, law)
 
-    read_by_calculators = set(law_for_calculators.declared_fields())
+    required_fields = set(law_for_calculators.declared_fields()) | (
+        set(FRAME_LAW_COLUMNS) - OPTIONAL_FRAME_LAW_COLUMNS
+    )
     shared: list[CompiledLaw] = []
     for law in laws:
         missing = [name for name in field_order if name not in law.schema]
-        unsupplied = sorted(set(missing) & read_by_calculators)
+        unsupplied = sorted(set(missing) & required_fields)
         if unsupplied:
             raise LawError(
                 f"law '{law.alternative}' has no value for "
-                f"{', '.join(unsupplied)}, which the calculators read, so it "
-                "cannot share a compiled program with laws that do. Padding the "
-                "field with NaN would give this law a NaN tax rather than the "
-                "tax it states."
+                f"{', '.join(unsupplied)}, which the calculators or frame steps "
+                "read, so it cannot share a compiled program with laws that do. "
+                "Padding the field with NaN would give this law a wrong tax "
+                "rather than the tax it states."
             )
         empty = np.full(
             (len(law.years), len(FILING_STATUSES), law.max_brackets),
@@ -194,33 +170,6 @@ def _give_every_law_the_same_fields(
             schema[name] = replace(field_order[name].schema[name], slots_used=1)
         shared.append(replace(law, values=values, active=active, schema=schema))
     return shared
-
-
-def _refuse_to_renumber_columns_the_frame_reads(
-    laws: Sequence[CompiledLaw], table_slots: dict[str, int]
-) -> None:
-    """Stop if the batch would put a number on a law column a frame step names.
-
-    A parameter that fills one slot is a column with no number on it, and one
-    that fills two is columns 1 and 2. Widening a single-valued parameter
-    renames its column, and the frame layer reads the law columns in
-    `FRAME_LAW_COLUMNS_READ_BY_NAME` by their unnumbered names.
-    """
-    renumbered = [
-        name
-        for name in FRAME_LAW_COLUMNS_READ_BY_NAME
-        if table_slots.get(name, 1) > 1
-        and any(law.schema[name].slots_used == 1 for law in laws if name in law.schema)
-    ]
-    if renumbered:
-        raise LawError(
-            "these laws cannot share one wide law table: "
-            + ", ".join(renumbered)
-            + " fills one slot in some laws and more in others, so the batch "
-            "would rename the column (from `x` to `x1`), and the frame steps "
-            "read it under the unnumbered name. Run these laws in separate "
-            "batches."
-        )
 
 
 # --------------------------------------------------------------------------
@@ -298,7 +247,8 @@ def charity_double_run(law: CompiledLaw) -> bool:
 
 
 __all__ = [
-    "FRAME_LAW_COLUMNS_READ_BY_NAME",
+    "FRAME_LAW_COLUMNS",
+    "OPTIONAL_FRAME_LAW_COLUMNS",
     "CompiledBatch",
     "charity_double_run",
     "charity_double_run_offered",

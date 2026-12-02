@@ -70,7 +70,7 @@ def filing_status_the_law_is_read_for(
     is read for each household, so that the repeal changes the parameters and
     not only the frame's filing-status column.
 
-    A law object with no wide law table behind it (the runner tests pass a
+    A law object with no `frame_columns` dictionary (the runner tests pass a
     plain array in place of a law) repeals nothing, and the raw status is used.
     """
     columns = getattr(law, "frame_columns", None)
@@ -343,6 +343,7 @@ def reform_year_step(
         program.price_calculator,
         program.behavior_builder,
         program.taxes_and_prices,
+        program.estate_calculator,
         program.frozen_gains_builder,
         gains_year=gains_year,
         runs_the_gains_model=program.runs_the_gains_model,

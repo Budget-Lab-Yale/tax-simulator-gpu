@@ -345,21 +345,20 @@ def _no_cell_prices(n_years: int) -> dict[str, Array]:
     shares one input structure with the behavioral solve, so the rates it does
     not read are zeros.
     """
-    zero = jnp.zeros((KG_N_AGES, n_years))
+    zero = jnp.zeros((n_years, KG_N_AGES))
     return dict.fromkeys(_CELL_PRICE_NAMES, zero)
 
 
 def _cell_prices_from_exports(rate_exports: Mapping[str, Array]) -> dict[str, Array]:
     """One scenario's age-cell prices, from its first execution's exports.
 
-    The three rate matrices handed to the schedule solver, transposed to the
-    [age, year] layout it reads. Each is an exported weighted sum divided by
-    its weight.
+    The three rate matrices handed to the schedule solver, shaped [year, age].
+    Each is an exported weighted sum divided by its weight.
     """
     return {
-        "baseline": cell_rate_on_gains(rate_exports, BASELINE_ON_MECHANICAL_LEG).T,
-        "reform": cell_rate_on_gains(rate_exports, REFORM_LEG).T,
-        "law_only": cell_rate_on_gains(rate_exports, LAW_ONLY_LEG).T,
+        "baseline": cell_rate_on_gains(rate_exports, BASELINE_ON_MECHANICAL_LEG),
+        "reform": cell_rate_on_gains(rate_exports, REFORM_LEG),
+        "law_only": cell_rate_on_gains(rate_exports, LAW_ONLY_LEG),
     }
 
 
@@ -372,7 +371,7 @@ def current_law_cell_prices(rate_exports: Mapping[str, Array]) -> dict[str, Arra
     moment builder checks (``calibration/kg_moments.py``). Shaped like the
     result of :func:`_cell_prices_from_exports`.
     """
-    on_gains = cell_rate_on_gains(rate_exports, BASELINE_ON_MECHANICAL_LEG).T
+    on_gains = cell_rate_on_gains(rate_exports, BASELINE_ON_MECHANICAL_LEG)
     return {"baseline": on_gains, "reform": on_gains, "law_only": on_gains}
 
 

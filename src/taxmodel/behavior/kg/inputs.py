@@ -2,7 +2,7 @@
 
 The schedule solver runs before any year of the stock of unrealized gains is
 stepped forward.  Its inputs are age-cell aggregates and matrices of rates by
-age and year; its output is the schedule bundle in ``schedule.py``.
+year and age; its output is the schedule bundle in ``schedule.py``.
 
 Two age grids
 -------------
@@ -16,10 +16,10 @@ death all repeat their age-80 values, and mortality comes from the life
 table.
 
 So the arrays below come in two shapes.  Anything the selling choice reads
-is on the long grid, ``[n_extended_ages, n_years]``.  Anything about the stock
+is on the long grid, ``[n_years, n_extended_ages]``.  Anything about the stock
 of gains itself, and everything the solver hands downstream, is on the short
-grid, ``[n_stock_ages, n_years]``.  The long grid's first rows are the short
-grid's ages, in the same order, so the solver takes the short grid's rows
+grid, ``[n_years, n_stock_ages]``.  The long grid's first columns are the short
+grid's ages, in the same order, so the solver takes the short grid's columns
 positionally.
 
 The caller assembles these arrays from Tax-Data cell aggregates, the compiled
@@ -85,10 +85,10 @@ TERMINAL_RESIDUAL_TOLERANCE = 1e-7
 
 @dataclass(frozen=True)
 class ScheduleInputs:
-    """Everything the schedule solver reads, as arrays of age by year.
+    """Everything the schedule solver reads, as arrays of year by age.
 
-    Short-grid fields are shaped ``[n_stock_ages, n_years]``; long-grid
-    fields are shaped ``[n_extended_ages, n_years]``.  Which is which is said
+    Short-grid fields are shaped ``[n_years, n_stock_ages]``; long-grid
+    fields are shaped ``[n_years, n_extended_ages]``.  Which is which is said
     for each field below.
 
     Baseline cell aggregates (short grid), built from Tax-Data:
@@ -178,18 +178,18 @@ class ScheduleInputs:
     discount_factor_by_year: Array
 
     @property
-    def n_stock_ages(self) -> int:
-        """Rows on the short grid, one per age."""
+    def n_years(self) -> int:
         return int(self.baseline_gain_stock.shape[0])
 
     @property
-    def n_extended_ages(self) -> int:
-        """Rows on the long grid, one per age."""
-        return int(self.gain_weighted_mortality.shape[0])
+    def n_stock_ages(self) -> int:
+        """Columns on the short grid, one per age."""
+        return int(self.baseline_gain_stock.shape[1])
 
     @property
-    def n_years(self) -> int:
-        return int(self.baseline_gain_stock.shape[1])
+    def n_extended_ages(self) -> int:
+        """Columns on the long grid, one per age."""
+        return int(self.gain_weighted_mortality.shape[1])
 
     def validate(self) -> None:
         """Check the shapes agree, and the death inputs are shares.
@@ -200,8 +200,8 @@ class ScheduleInputs:
         economics checks, which need the solved answer, are in
         ``schedule.check_schedule()``.
         """
-        short = (self.n_stock_ages, self.n_years)
-        long = (self.n_extended_ages, self.n_years)
+        short = (self.n_years, self.n_stock_ages)
+        long = (self.n_years, self.n_extended_ages)
         square = (self.n_stock_ages, self.n_stock_ages)
 
         for name in (
@@ -218,7 +218,7 @@ class ScheduleInputs:
             if got != short:
                 raise ValueError(
                     f"{name} is shaped {got}; the stock of gains is tracked over "
-                    f"{short[0]} ages and {short[1]} years, so it must be {short}."
+                    f"{short[0]} years and {short[1]} ages, so it must be {short}."
                 )
 
         for name in (
@@ -231,7 +231,7 @@ class ScheduleInputs:
             if got != long:
                 raise ValueError(
                     f"{name} is shaped {got}; the selling choice is solved over "
-                    f"{long[0]} ages and {long[1]} years, so it must be {long}."
+                    f"{long[0]} years and {long[1]} ages, so it must be {long}."
                 )
 
         if self.n_extended_ages < self.n_stock_ages:
@@ -370,12 +370,12 @@ def extend_to_choice_grid(
     *,
     n_choice_ages: int = N_CHOICE_GRID_AGES,
 ) -> Array:
-    """Stretch an age-by-year matrix from the stock's grid to the choice's grid.
+    """Stretch a year-by-age matrix from the stock's grid to the choice's grid.
 
-    Every row past the top-coded age repeats the top-coded age's value, unless
-    the caller supplies its own rows for them.  Mortality is the one input that
-    supplies its own: past age 80 it comes from the life table rather than from
-    a pooled cell.
+    Every age past the top-coded age repeats the top-coded age's value, unless
+    the caller supplies its own columns for them.  Mortality is the one input
+    that supplies its own: past age 80 it comes from the life table rather than
+    from a pooled cell.
 
     Turnover is held flat past the top code: every age above 80 sells at the
     age-80 cell's observed pace.
@@ -383,17 +383,17 @@ def extend_to_choice_grid(
     Parameters
     ----------
     stock_values
-        ``[n_stock_ages, n_years]``.
+        ``[n_years, n_stock_ages]``.
     tail_values
-        ``[n_tail_ages, n_years]``, or None to repeat the top-coded row.
+        ``[n_years, n_tail_ages]``, or None to repeat the top-coded column.
     n_choice_ages
-        Rows on the choice's grid when the tail is repeated.  The default grid
-        runs from 18 to 119; the tests' small grids pass their own length.
+        Columns on the choice's grid when the tail is repeated.  The default
+        grid runs from 18 to 119; the tests' small grids pass their own length.
     """
     stock_values = jnp.asarray(stock_values)
     if tail_values is not None:
-        return jnp.concatenate([stock_values, jnp.asarray(tail_values)], axis=0)
-    n_tail_ages = n_choice_ages - stock_values.shape[0]
+        return jnp.concatenate([stock_values, jnp.asarray(tail_values)], axis=1)
+    n_tail_ages = n_choice_ages - stock_values.shape[1]
     return jnp.concatenate(
-        [stock_values, jnp.tile(stock_values[-1:, :], (n_tail_ages, 1))], axis=0
+        [stock_values, jnp.tile(stock_values[:, -1:], (1, n_tail_ages))], axis=1
     )

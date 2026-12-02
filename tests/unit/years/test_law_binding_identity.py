@@ -10,8 +10,7 @@ The reference path below is the old code, moved here whole: ``bind_annual_law``
 binds each year on its own and ``bind_year_by_year`` stacks the years with
 ``stacking.stack_lanes``. It lives in this test file rather than in the model so
 that the model has one way of doing this and the test still has something to
-compare against. Two other tests borrow the one-year functions from here for
-the same reason.
+compare against.
 
 This runs on the repository's own configuration tree — baseline law and the
 `tests/top_rate_396` reform, over the full 2026-2055 window a production run
@@ -31,7 +30,7 @@ import pytest
 
 from taxmodel.config import law_layers
 from taxmodel.frame import steps_jax
-from taxmodel.law.batch import compile_batch
+from taxmodel.law.batch import FRAME_LAW_COLUMNS, compile_batch
 from taxmodel.law.indexes import index_table_from_frame
 from taxmodel.scenario import prepare, provenance
 from taxmodel.scenario.law_by_year import AnnualLaw
@@ -65,15 +64,7 @@ def scenarios():
 
 
 def annual_frame_law_columns(law_table: pd.DataFrame, year: int) -> dict[str, jnp.ndarray]:
-    """One year of the wide law table as the array join wants it.
-
-    The wide table has one row per year and filing status and one column per
-    law parameter, which is the shape the R model joins onto records. Every
-    column comes over as its four rows in filing-status order, which is what
-    ``steps_jax.join_law`` gathers with. A column whose four values are the
-    same is four copies of one number, and every law presents the same shapes
-    for that reason.
-    """
+    """One year of the ten frame law columns read from the wide law table."""
     rows = law_table[law_table["year"] == int(year)].sort_values("filing_status")
     statuses = rows["filing_status"].tolist()
     expected = list(range(1, steps_jax.N_FILING_STATUSES + 1))
@@ -84,8 +75,7 @@ def annual_frame_law_columns(law_table: pd.DataFrame, year: int) -> dict[str, jn
         )
     return {
         name: jnp.asarray(rows[name].to_numpy(dtype=np.float64))
-        for name in rows.columns
-        if name not in ("year", "filing_status")
+        for name in FRAME_LAW_COLUMNS
     }
 
 
@@ -117,8 +107,15 @@ def bind_annual_law(
     )
 
 
+def _wide_table(compiled_law) -> pd.DataFrame:
+    header, rows = compiled_law.to_frame()
+    return pd.DataFrame(rows, columns=header)
+
+
 def bind_year_by_year(scenario, baseline_scenario):
-    """The old path: bind each year on its own, then stack the years."""
+    """The old path: bind each year on its own via the wide table, then stack the years."""
+    reform_table = _wide_table(scenario.compiled_law)
+    baseline_table = _wide_table(baseline_scenario.compiled_law)
     reform_years = []
     baseline_years = []
     for year in YEARS:
@@ -126,7 +123,7 @@ def bind_year_by_year(scenario, baseline_scenario):
             bind_annual_law(
                 scenario.values,
                 scenario.years,
-                scenario.law_table,
+                reform_table,
                 baseline_scenario.values,
                 baseline_scenario.years,
                 int(year),
@@ -136,7 +133,7 @@ def bind_year_by_year(scenario, baseline_scenario):
             bind_annual_law(
                 baseline_scenario.values,
                 baseline_scenario.years,
-                baseline_scenario.law_table,
+                baseline_table,
                 baseline_scenario.values,
                 baseline_scenario.years,
                 int(year),

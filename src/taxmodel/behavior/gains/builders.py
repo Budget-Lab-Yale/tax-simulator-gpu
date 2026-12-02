@@ -13,6 +13,7 @@ host-side solves that use the exported rates are in `years/gains_solve.py`.
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -34,6 +35,7 @@ from taxmodel.behavior.gains.settings import (
     read_applier_settings,
 )
 from taxmodel.behavior.kg import (
+    applier,
     assemble,
     prepass,
     regime,
@@ -236,40 +238,25 @@ def charity_deflator_for_years(
 
 @dataclass(frozen=True)
 class GainsChainSpec:
-    """Everything needed to compose a gains scenario's behavior step, read once.
+    """Host-side settings for a capital-gains scenario's behavior step.
 
-    Importing the module functions and reading their manifests is host work
-    done when the scenario is prepared; what remains inside the traced year
-    loop is only putting the year's numbers into the applier's parameters and
-    calling the composed functions. ``module_entries`` is the rest of the
-    pinned chain, every behavioral margin in the order they run, carrying each
-    module's default values. A scenario's own numbers are passed to the
-    compiled program as data (``behavior/parameters.py``), so two scenarios
-    differing only in an elasticity share one compiled program and one chain
-    spec.
+    Read once when the scenario is prepared. ``applier_settings`` and
+    ``charitable_settings`` supply the fixed applier coefficients.
+    ``response_families`` lists the response margins that run after the
+    applier in the conventional world, defaulting to the full fixed chain.
     """
 
-    applier_function: Any
-    applier_manifest: Mapping[str, Any]
     applier_settings: ApplierSettings
-    module_entries: tuple[Mapping[str, Any], ...]
-    # The two logits that give a decedent their own chance of leaving
-    # appreciated property to charity. Read here on the host and passed to the
-    # applier as parameters, because the applier works the probability out for
-    # each household rather than reading the age cell's average.
     charitable_settings: prepass.CharitableBequestSettings
+    response_families: tuple[str, ...] = loader.RESPONSE_FAMILIES
 
 
 def read_gains_chain_spec(
     settings_file: Path | str = DEFAULT_SETTINGS_FILE,
 ) -> GainsChainSpec:
-    """Import the applier and every behavioral margin's module, on the host."""
-    applier_function, applier_manifest, _defaults = loader.gains_applier_entry()
+    """Read the applier and charitable-bequest settings on the host."""
     return GainsChainSpec(
-        applier_function=applier_function,
-        applier_manifest=applier_manifest,
         applier_settings=read_applier_settings(settings_file),
-        module_entries=tuple(loader.chain_entries()[1:]),
         charitable_settings=prepass.read_charitable_bequest_settings(settings_file),
     )
 
@@ -304,18 +291,20 @@ def _applier_params(
     }
 
 
+@functools.cache
 def frozen_gains_builder_for(spec: GainsChainSpec):
     """The frozen slot's behavior step, which runs only the gains applier.
 
-    The frozen pass is law arithmetic. The treatment of gains at death changes
-    while selling behavior is held at what baseline law produced. The leg's
-    behavior modules do not run here, because the worlds this builder feeds
-    hold behavior fixed.
+    The frozen pass is law arithmetic: the treatment of gains at death changes
+    while selling behavior stays at baseline law. No other response margins
+    run here.
 
-    ``with_corporate_markdown`` picks the table: false for the first-order
-    world, which reads the frozen table without the corporate markdown of
-    share prices, and true for the mechanical worlds, which read the table
-    with it.
+    ``with_corporate_markdown`` selects the cell table: false for the
+    first-order world (without the corporate markdown of share prices) and
+    true for the mechanical worlds (with it).
+
+    Cached on ``spec`` so scenarios with identical settings receive the same
+    function object and share one compiled program.
     """
 
     def build(
@@ -333,33 +322,29 @@ def frozen_gains_builder_for(spec: GainsChainSpec):
             if with_corporate_markdown
             else gains_year.frozen_cell_table
         )
-        chain = loader.compose(
-            [
-                {
-                    "function": spec.applier_function,
-                    "manifest": spec.applier_manifest,
-                    "params": _applier_params(
-                        spec, gains_year, cell_table, records
-                    ),
-                }
-            ],
-            tuple(records),
-            (),
+        frame = dict(records)
+        frame.update(
+            applier.apply_cell_table(
+                frame,
+                {},
+                {},
+                _applier_params(spec, gains_year, cell_table, records),
+                {},
+            )
         )
-        return chain(records, {}, {})
+        return frame
 
     return build
 
 
+@functools.cache
 def behavioral_gains_builder_for(spec: GainsChainSpec):
-    """The conventional world's behavior step, the applier followed by the
-    leg's other modules.
+    """The conventional world's behavior step: gains applier plus response margins.
 
-    The applier reads the behavioral cell table; the leg's other modules run
-    after it in the loader's pinned family order, reading what it wrote.
-    Composition happens inside the traced function, where the frame's own set
-    of columns exists to check the manifests against. Every import and file
-    read already happened on the host when the spec was built.
+    The applier reads the behavioral cell table, followed by
+    ``spec.response_families`` in the fixed chain order. Cached on ``spec``
+    so scenarios with identical settings receive the same function object and
+    share one compiled program.
     """
 
     def build(
@@ -369,39 +354,24 @@ def behavioral_gains_builder_for(spec: GainsChainSpec):
         prices_baseline,
         behavior_parameters=None,
     ):
-        entries = [
-            {
-                "function": spec.applier_function,
-                "manifest": spec.applier_manifest,
-                "params": _applier_params(
-                    spec, gains_year, gains_year.behavioral_cell_table, records
-                ),
-            },
-        ]
-        # The conversion module reads the year's priced conversions out of the
-        # runtime tables, the same way the applier reads its cell table. Every
-        # gains scenario carries a table of the full shape, all zeros where
-        # the solve priced no conversions, so converting and non-converting
-        # scenarios share one compiled program.
-        for entry in spec.module_entries:
-            if entry["manifest"].get("family") == "conversion":
-                entries.append(
-                    {
-                        **entry,
-                        "params": {
-                            **entry["params"],
-                            "conversions": gains_year.conversions,
-                        },
-                    }
-                )
-            else:
-                entries.append(entry)
-        chain = loader.compose(entries, tuple(records), tuple(prices_reform))
-        # This scenario's behavioral numbers arrive as data. The frame's
-        # per-household random draws are frame columns, so the chain reads them
-        # itself: the tips module decides which untipped workers start
-        # receiving tips by comparing a draw against a probability.
-        return chain(records, prices_reform, prices_baseline, behavior_parameters)
+        applier_params = _applier_params(
+            spec, gains_year, gains_year.behavioral_cell_table, records
+        )
+
+        def gains_step(frame, p_ref, p_base, draws):
+            return applier.apply_cell_table(
+                frame, p_ref, p_base, applier_params, draws
+            )
+
+        return loader.apply_behavior_chain(
+            records,
+            prices_reform,
+            prices_baseline,
+            behavior_parameters,
+            gains_step=gains_step,
+            conversions=gains_year.conversions,
+            response_families=spec.response_families,
+        )
 
     return build
 

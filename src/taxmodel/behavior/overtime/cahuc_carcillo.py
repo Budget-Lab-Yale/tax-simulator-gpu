@@ -44,7 +44,7 @@ from typing import Any
 
 import jax.numpy as jnp
 
-from taxmodel.behavior import loader
+from taxmodel.behavior import provision_applies, run_fact
 
 Array = jnp.ndarray
 Records = Mapping[str, Array]
@@ -81,36 +81,12 @@ DEFAULTS: dict[str, Any] = {
     "first_year": 2025,
 }
 
+# A zero elasticity relabels no pay into overtime.
+ZERO_RESPONSE: dict[str, float] = {"elasticity_intensive": 0.0}
+
 # The reform law's cap on the overtime deduction, as the frame names it. The
 # frame joins every compiled law parameter on under its section-prefixed name.
 OVERTIME_DEDUCTION_LIMIT = "below.ot_ded_limit"
-
-# The current year and the reform law's overtime deduction limit come from the
-# run, on the frame; `params` stands in for a caller testing the module on a
-# hand-built frame. See `loader.run_fact`.
-MANIFEST: dict[str, Any] = {
-    "name": "overtime_cahuc_carcillo",
-    # The function in this file that is the response.
-    "entry_point": "overtime_cahuc_carcillo",
-    # Overtime changes by the intensive elasticity times the change in the
-    # marginal rate, so a zero elasticity relabels no pay.
-    "zero_response": {"elasticity_intensive": 0.0},
-    "family": "overtime",
-    # The deduction limit is a bound-law column the frame carries under the
-    # law's own name.
-    "reads": [
-        "ot1",
-        "ot2",
-        "wages_base1",
-        "wages_base2",
-        "year",
-        OVERTIME_DEDUCTION_LIMIT,
-    ],
-    "writes": ["ot1", "ot2", "wages_base1", "wages_base2"],
-    "prices": ["mtr_ot1", "mtr_ot2"],
-    "discrete_prices": [],
-    "draws": [],
-}
 
 
 def _phase_in_factor(params: Mapping[str, Any], year: Array) -> Array:
@@ -152,8 +128,8 @@ def _earner_changes(
         prices_baseline[f"mtr_ot{earner}"]
     )
 
-    year = loader.run_fact(records, params, "year", "overtime")
-    exemption_applies = loader.provision_applies(
+    year = run_fact(records, params, "year", "overtime")
+    exemption_applies = provision_applies(
         records, params, OVERTIME_DEDUCTION_LIMIT, "overtime"
     )
     # Only earners who already have overtime respond; nobody starts getting

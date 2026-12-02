@@ -23,10 +23,10 @@ import pandas as pd
 import pytest
 
 from taxmodel.config.law_layers import resolve_law
-from taxmodel.law.batch import compile_batch
+from taxmodel.law.batch import FRAME_LAW_COLUMNS, compile_batch
 from taxmodel.law.compile import compile_resolved
 from taxmodel.law.indexes import index_table_from_frame
-from taxmodel.scenario import provenance
+from taxmodel.scenario import law_by_year, provenance
 from taxmodel.taxes import statutory_order
 from tests.conftest import CONFIG_ROOT, INDEX_TABLE
 
@@ -65,18 +65,9 @@ def run_inputs():
 
 def one_year(law, run_inputs, year_index: int):
     """The frame and the tax results for one year under one compiled law."""
-    from tests.unit.years.test_law_binding_identity import bind_annual_law
-
     year = YEARS[year_index]
     arrays = run_inputs["years_arrays"][year_index]
-    annual = bind_annual_law(
-        law.values,
-        law.years,
-        provenance.wide_law_table(law),
-        law.values,
-        law.years,
-        year,
-    )
+    annual = law_by_year.bind_annual_laws(law.values, law.years, [year]).by_year[0]
     read = annual.for_records(arrays["filing_status"])
     frame = run_inputs["builder"](
         arrays, read, jnp.asarray(float(year)), apply_adjusters=False
@@ -99,15 +90,15 @@ def compiled(run_inputs):
     return alone, batch
 
 
-def test_the_batch_really_does_widen_these_laws(compiled):
-    """Otherwise the test below would pass by proving nothing."""
-    alone, batch = compiled
-    baseline_alone, baseline_batched = alone[0], batch.laws[0]
+def test_the_three_laws_really_differ_in_schedule_width(compiled):
+    """Verify the fixture laws disagree on bracket counts before checking shared shapes."""
+    alone, _batch = compiled
+    baseline, estate_2009, wealth_tax = alone
 
-    # The estate schedule gets the fourteen columns the 2009 law fills, where
-    # baseline law on its own fills twelve.
-    assert baseline_alone.columns_in_table("estate.brackets") == 12
-    assert baseline_batched.columns_in_table("estate.brackets") == 14
+    assert baseline.schema["estate.brackets"].slots_used == 12
+    assert estate_2009.schema["estate.brackets"].slots_used == 14
+    assert baseline.schema["wealth.brackets"].slots_used == 1
+    assert wealth_tax.schema["wealth.brackets"].slots_used == 3
 
 
 def test_every_law_in_the_batch_presents_the_same_shapes(compiled, run_inputs):
@@ -117,6 +108,7 @@ def test_every_law_in_the_batch_presents_the_same_shapes(compiled, run_inputs):
     for law in batch.laws:
         for year_index in range(len(YEARS)):
             annual, _frame, _taxes = one_year(law, run_inputs, year_index)
+            assert tuple(annual.frame_columns) == FRAME_LAW_COLUMNS
             leaves, structure = jax.tree.flatten(annual)
             signatures.append((structure, tuple(leaf.shape for leaf in leaves)))
     assert len(set(signatures)) == 1
@@ -144,48 +136,10 @@ def test_a_law_gives_the_same_numbers_alone_and_in_a_batch(
                 err_msg=f"{label}: {name}",
             )
 
-        # The frame carries the joined law columns, so the batch changes the
-        # frame's columns as well as its shapes. A schedule the batch widens
-        # gains columns; a single-valued parameter the batch widens has its
-        # column numbered, which is a rename. Both are followed here, and every
-        # column that ends up in both frames has to hold the same numbers.
-        renamed = law_column_renames(alone[law_index], batch.laws[law_index])
+        assert frame_alone.keys() == frame_batched.keys()
         for name, value in frame_alone.items():
-            in_the_batch = renamed.get(name, name)
             np.testing.assert_array_equal(
-                np.asarray(frame_batched[in_the_batch]),
+                np.asarray(frame_batched[name]),
                 np.asarray(value),
                 err_msg=f"{label}: {name}",
             )
-        added = set(frame_batched) - {renamed.get(n, n) for n in frame_alone}
-        for name in added:
-            assert np.all(np.isnan(np.asarray(frame_batched[name]))), (
-                f"{label}: the batch added law column {name}, which is not a "
-                "bracket this law leaves empty"
-            )
-
-
-def law_column_renames(alone, batched) -> dict[str, str]:
-    """What each of a law's own table columns is called in the batch's table.
-
-    A field filling one slot has a column with no number on it and a field
-    filling more has numbered columns, so a batch that widens a single-valued
-    field renames its column rather than adding one. Nothing in the frame layer
-    reads a renamed column — `law/batch.py` refuses the batch outright for the
-    five law columns the frame steps do read by name — but a test comparing the
-    two frames has to know which column is which.
-    """
-    renames: dict[str, str] = {}
-    for field in alone.schema:
-        before = _table_columns(field, alone.columns_in_table(field))
-        after = _table_columns(field, batched.columns_in_table(field))
-        for old, new in zip(before, after, strict=False):
-            if old != new:
-                renames[old] = new
-    return renames
-
-
-def _table_columns(field: str, slots: int) -> list[str]:
-    if slots <= 1:
-        return [field]
-    return [f"{field}{i + 1}" for i in range(slots)]

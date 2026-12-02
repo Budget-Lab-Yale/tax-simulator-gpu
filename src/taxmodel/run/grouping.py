@@ -389,6 +389,7 @@ SHARED_CALCULATOR_FIELDS = (
     "tax_calculator",
     "price_calculator",
     "taxes_and_prices",
+    "estate_calculator",
 )
 
 

@@ -49,7 +49,7 @@ from typing import Any
 import jax.numpy as jnp
 
 from taxmodel.behavior import balance_sheet as bs
-from taxmodel.behavior import loader
+from taxmodel.behavior import run_fact
 from taxmodel.behavior.kg.applier import (
     EQUIVALENT_TAX_RATE_BASELINE_COLUMN,
     EQUIVALENT_TAX_RATE_SCENARIO_COLUMN,
@@ -124,40 +124,8 @@ DEFAULTS: dict[str, Any] = {
     BASELINE_CORPORATE_RATE_COLUMN: 0.0,
 }
 
-MANIFEST: dict[str, Any] = {
-    "name": "entity_shifting_pearce_prisinzano",
-    # The function in this file that is the response.
-    "entry_point": "shift_entity_form",
-    # The pass-through share moves by the semi-elasticity times the change in
-    # the differential, so a zero semi-elasticity moves nothing.
-    "zero_response": {"semi_elasticity": 0.0},
-    "family": "entity_shifting",
-    "reads": (
-        CORPORATE_RATE_COLUMN,
-        BASELINE_CORPORATE_RATE_COLUMN,
-        *PASS_THROUGH_POSITIVE_COLUMNS,
-        *PASS_THROUGH_NEGATIVE_COLUMNS,
-        *PARTNERSHIP_SELF_EMPLOYMENT_COLUMNS,
-        "kg_lt",
-    ),
-    "writes": (
-        *PASS_THROUGH_POSITIVE_COLUMNS,
-        *PASS_THROUGH_NEGATIVE_COLUMNS,
-        *PARTNERSHIP_SELF_EMPLOYMENT_COLUMNS,
-        "kg_lt",
-        CORPORATE_TAX_CHANGE_COLUMN,
-    ),
-    # The two equivalent tax rates on a deferred dollar, which the
-    # capital-gains applier attaches. In a scenario running no gains model
-    # both read as zero, so the retained share is priced at zero.
-    "optional_reads": (
-        EQUIVALENT_TAX_RATE_BASELINE_COLUMN,
-        EQUIVALENT_TAX_RATE_SCENARIO_COLUMN,
-    ),
-    "prices": (GAINS_PRICE, PASS_THROUGH_PRICE),
-    "discrete_prices": (),
-    "draws": (),
-}
+# A zero semi-elasticity shifts no business income between entity forms.
+ZERO_RESPONSE: dict[str, float] = {"semi_elasticity": 0.0}
 
 
 def shift_entity_form(
@@ -183,13 +151,11 @@ def shift_entity_form(
     # A run reads both statutory rates off the frame; the params stand in on a
     # hand-built frame that carries neither.
     corporate_rate = jnp.asarray(
-        loader.run_fact(records, params, CORPORATE_RATE_COLUMN, "entity shifting"),
+        run_fact(records, params, CORPORATE_RATE_COLUMN, "entity shifting"),
         dtype=jnp.float64,
     )
     corporate_rate_baseline = jnp.asarray(
-        loader.run_fact(
-            records, params, BASELINE_CORPORATE_RATE_COLUMN, "entity shifting"
-        ),
+        run_fact(records, params, BASELINE_CORPORATE_RATE_COLUMN, "entity shifting"),
         dtype=jnp.float64,
     )
 

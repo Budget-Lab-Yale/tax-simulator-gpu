@@ -31,7 +31,7 @@ from typing import Any
 
 import jax.numpy as jnp
 
-from taxmodel.behavior import loader
+from taxmodel.behavior import provision_applies
 
 Array = jnp.ndarray
 Records = Mapping[str, Array]
@@ -45,30 +45,13 @@ DEFAULTS: dict[str, Any] = {
     "first_year": 2025,
 }
 
+# A zero elasticity leaves auto-loan interest unchanged.
+ZERO_RESPONSE: dict[str, float] = {"elasticity": 0.0}
+
 # The reform law's cap on deductible auto loan interest, as the frame names it.
 # The frame joins every compiled law parameter on under its section-prefixed
 # name.
 AUTO_INTEREST_DEDUCTION_LIMIT = "agi.auto_int_ded_limit"
-
-# The current year and the reform law's auto-interest deduction limit come
-# from the run, on the frame; `params` stands in for a caller testing the
-# module on a hand-built frame. See `loader.run_fact`.
-MANIFEST: dict[str, Any] = {
-    "name": "auto_interest_hanson",
-    # The function in this file that is the response.
-    "entry_point": "auto_interest_hanson",
-    # The change in auto-loan interest is the elasticity times the change in
-    # the marginal rate, so a zero elasticity leaves interest unchanged.
-    "zero_response": {"elasticity": 0.0},
-    "family": "auto",
-    # The deduction limit is a bound-law column the frame carries under the
-    # law's own name.
-    "reads": ["auto_int_exp", "year", AUTO_INTEREST_DEDUCTION_LIMIT],
-    "writes": ["auto_int_exp"],
-    "prices": ["mtr_auto_int_exp"],
-    "discrete_prices": [],
-    "draws": [],
-}
 
 
 def auto_interest_hanson(
@@ -90,7 +73,7 @@ def auto_interest_hanson(
         prices_baseline["mtr_auto_int_exp"]
     )
 
-    deduction_applies = loader.provision_applies(
+    deduction_applies = provision_applies(
         records, params, AUTO_INTEREST_DEDUCTION_LIMIT, "auto-interest"
     )
 

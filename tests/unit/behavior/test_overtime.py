@@ -7,11 +7,12 @@ import jax.numpy as jnp
 from taxmodel.behavior.overtime import (
     DEFAULTS,
     INTENSIVE_ELASTICITY,
-    MANIFEST,
     overtime_cahuc_carcillo,
     unfunded_overtime_dollars,
 )
 from taxmodel.behavior.overtime.cahuc_carcillo import OVERTIME_DEDUCTION_LIMIT
+
+PAY_COLUMNS = ("ot1", "ot2", "wages_base1", "wages_base2")
 
 # Three households. The first has one earner with overtime, the second has both
 # earners with overtime, the third has no overtime at all.
@@ -79,8 +80,8 @@ def test_total_pay_is_conserved() -> None:
     result = overtime_cahuc_carcillo(
         RECORDS, REFORM_RATES, BASELINE_RATES, ACTIVE_PARAMS, draws={}
     )
-    before = sum(RECORDS[c] for c in MANIFEST["writes"])
-    after = sum(result[c] for c in MANIFEST["writes"])
+    before = sum(RECORDS[c] for c in PAY_COLUMNS)
+    after = sum(result[c] for c in PAY_COLUMNS)
     assert float(jnp.max(jnp.abs(after - before))) < 0.01
 
     unfunded = unfunded_overtime_dollars(
@@ -114,8 +115,8 @@ def test_the_base_wage_floor_binds_and_is_reported() -> None:
     )
     # The identity breaks by exactly the part base pay could not cover.
     assert abs(float(unfunded[0]) - (overtime_added - 100.0)) < 0.01
-    before = sum(records[c] for c in MANIFEST["writes"])
-    after = sum(result[c] for c in MANIFEST["writes"])
+    before = sum(records[c] for c in PAY_COLUMNS)
+    after = sum(result[c] for c in PAY_COLUMNS)
     assert abs(float(after[0] - before[0]) - float(unfunded[0])) < 0.01
 
 

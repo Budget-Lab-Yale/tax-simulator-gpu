@@ -28,7 +28,6 @@ The price this module reads is `mtr_char_cash`, stored under both laws.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
 
 import jax.numpy as jnp
 
@@ -51,20 +50,8 @@ DEFAULTS: dict[str, float] = {
     "max_percent_change": 1.0,
 }
 
-MANIFEST: dict[str, Any] = {
-    "name": "charity_tax_price",
-    # The function in this file that is the response.
-    "entry_point": "charity_tax_price",
-    # Giving changes by the elasticity times the proportional change in the
-    # tax price, so a zero elasticity leaves giving unchanged.
-    "zero_response": {"elasticity": 0.0},
-    "family": "charity",
-    "reads": ["char_cash"],
-    "writes": ["char_cash"],
-    "prices": ["mtr_char_cash"],
-    "discrete_prices": [],
-    "draws": [],
-}
+# A zero elasticity leaves charitable giving unchanged.
+ZERO_RESPONSE: dict[str, float] = {"elasticity": 0.0}
 
 
 def charity_tax_price(

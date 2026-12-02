@@ -93,7 +93,7 @@ def compiled_calculators(law: law_for_calculators.YearLaw, estate_params: Estate
     constructor to wrap a bound law in before calling either. The gradient is
     only callable when `estate_params` is given, since it prices the estate tax.
     """
-    taxes, prices, _taxes_and_prices, _double_run = prepare.make_calculators(
+    taxes, prices, _taxes_and_prices, _estate, _double_run = prepare.make_calculators(
         [LawStandIn(law)], [YEAR], estate_params
     )
     return jax.jit(taxes), jax.jit(prices), LawStandIn

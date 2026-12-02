@@ -305,6 +305,37 @@ def test_dividend_rate_addon_with_gains_stacked_above_the_dividends():
         [0.0],
     )
 
+def test_gains_rate_addon_with_infinite_top_threshold_charges_nothing():
+    """An Inf top preferential bracket charges zero add-on tax, not the bracket below."""
+    inf_top = TaxLaw(
+        **{
+            **THREE_BRACKET_LAW.__dict__,
+            "pref_brackets": jnp.array([0.0, 20_000.0, jnp.inf, jnp.nan]),
+            "pref_rates": jnp.array([0.0, 0.15, 0.20, jnp.nan]),
+            "kg_top_rate_addon": jnp.array(ADDON),
+            "div_top_rate_addon": jnp.array(ADDON),
+        }
+    )
+    records = {
+        "txbl_inc": jnp.array([100_000.0]),
+        "div_pref": jnp.array([30_000.0]),
+        "kg_pref": jnp.array([40_000.0]),
+        "kg_1250": jnp.array([0.0]),
+        "kg_collect": jnp.array([0.0]),
+    }
+    no_addon = TaxLaw(
+        **{
+            **inf_top.__dict__,
+            "kg_top_rate_addon": jnp.array(0.0),
+            "div_top_rate_addon": jnp.array(0.0),
+        }
+    )
+    np.testing.assert_allclose(
+        calc_tax(records, inf_top)["liab_pref"],
+        calc_tax(records, no_addon)["liab_pref"],
+    )
+
+
 # A schedule padded with NaN slots is integrated over its live brackets only.
 def test_schedule_tolerates_nan_padded_slots():
     padded = TaxLaw(
@@ -404,3 +435,54 @@ def test_no_preferred_income_prices_the_next_dollar_of_gain_at_the_preferred_rat
     # zero preferred income the two sides are equal, so both branches return the
     # same liability. $10,000 at 10 percent and $10,000 at 20 percent.
     np.testing.assert_allclose(liability(jnp.zeros(1)), 3_000.0)
+
+
+def test_top_rate_addon_preserves_zero_preferred_income_tie_and_derivative():
+    """With zero preferred income above the top threshold, the add-on is zero
+    and the next dollar of gain pays the preferential rate plus the add-on."""
+    capped_with_addon = TaxLaw(
+        **{**THREE_BRACKET_LAW.__dict__, "no_ord_cap": 0.0, "kg_top_rate_addon": 0.05}
+    )
+
+    def liability(preferred_income):
+        records = {
+            "txbl_inc": jnp.array([100_000.0]) + preferred_income,
+            "div_pref": jnp.zeros(1),
+            "kg_pref": preferred_income,
+            "kg_1250": jnp.zeros(1),
+            "kg_collect": jnp.zeros(1),
+        }
+        return jnp.sum(calc_tax(records, capped_with_addon)["liab"])
+
+    # At $100,000 of ordinary income, the ordinary rate is 30% while the top
+    # preferential rate plus add-on is 20% + 5% = 25%.
+    np.testing.assert_allclose(jax.grad(liability)(jnp.zeros(1)), [0.25])
+    np.testing.assert_allclose(
+        liability(jnp.zeros(1)),
+        10_000.0 * 0.10 + 30_000.0 * 0.20 + 60_000.0 * 0.30,
+    )
+
+
+def test_all_empty_preferred_schedule_returns_zero_addon_and_finite_gradient():
+    empty_pref = TaxLaw(
+        **{
+            **THREE_BRACKET_LAW.__dict__,
+            "pref_rates": jnp.array([jnp.nan, jnp.nan]),
+            "pref_brackets": jnp.array([jnp.nan, jnp.nan]),
+            "kg_top_rate_addon": 0.10,
+            "div_top_rate_addon": 0.10,
+        }
+    )
+
+    def pref_tax(gains):
+        records = {
+            "txbl_inc": jnp.array([100_000.0]) + gains,
+            "div_pref": jnp.array([10_000.0]),
+            "kg_pref": gains,
+            "kg_1250": jnp.zeros(1),
+            "kg_collect": jnp.zeros(1),
+        }
+        return jnp.sum(calc_tax(records, empty_pref)["liab_pref"])
+
+    np.testing.assert_allclose(pref_tax(jnp.array([25_000.0])), 0.0)
+    np.testing.assert_allclose(jax.grad(pref_tax)(jnp.array([25_000.0])), [0.0])

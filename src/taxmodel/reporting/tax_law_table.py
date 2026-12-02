@@ -19,9 +19,12 @@ bind is written as Inf.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pandas as pd
+
+from taxmodel.law.compile import FILING_STATUSES
 
 # The values of the `law` column. The reform block is the law the scenario's
 # reform folders produced; the baseline block is current law, against which
@@ -35,17 +38,76 @@ def tax_law_table(scenario_law: Any, baseline_law: Any) -> pd.DataFrame:
 
     Each argument is a `law.compile.CompiledLaw`. The columns are `law`,
     `year`, `filing_status`, and then one column per compiled law field, in
-    the order the compiler lays them out.
+    the order the compiler lays them out. When the two laws fill different
+    numbers of bracket slots for a field, both blocks widen that field to the
+    larger slot count so every row shares one uniform column layout.
     """
+    field_names, slots_by_field = _shared_layout(baseline_law, scenario_law)
     blocks = [
-        _one_law(baseline_law, LAW_BASELINE),
-        _one_law(scenario_law, LAW_REFORM),
+        _one_law(baseline_law, LAW_BASELINE, field_names, slots_by_field),
+        _one_law(scenario_law, LAW_REFORM, field_names, slots_by_field),
     ]
     return pd.concat(blocks, ignore_index=True)
 
 
-def _one_law(law: Any, label: str) -> pd.DataFrame:
-    header, rows = law.to_frame()
+def _shared_layout(
+    baseline_law: Any, scenario_law: Any
+) -> tuple[list[str], dict[str, int]]:
+    """Unified field order and slot count across baseline and reform laws."""
+    field_names: list[str] = list(baseline_law.schema)
+    seen = set(field_names)
+    for name in scenario_law.schema:
+        if name not in seen:
+            field_names.append(name)
+            seen.add(name)
+
+    slots_by_field: dict[str, int] = {}
+    for name in field_names:
+        baseline_slots = (
+            baseline_law.schema[name].slots_used if name in baseline_law.schema else 0
+        )
+        scenario_slots = (
+            scenario_law.schema[name].slots_used if name in scenario_law.schema else 0
+        )
+        slots_by_field[name] = max(1, baseline_slots, scenario_slots)
+    return field_names, slots_by_field
+
+
+def _column_names(
+    field_names: Sequence[str], slots_by_field: Mapping[str, int]
+) -> list[str]:
+    """Column names for the wide law table, in field order."""
+    columns: list[str] = []
+    for name in field_names:
+        slots = slots_by_field[name]
+        if slots <= 1:
+            columns.append(name)
+        else:
+            columns.extend(f"{name}{i + 1}" for i in range(slots))
+    return columns
+
+
+def _one_law(
+    law: Any,
+    label: str,
+    field_names: Sequence[str],
+    slots_by_field: Mapping[str, int],
+) -> pd.DataFrame:
+    header = ["year", "filing_status", *_column_names(field_names, slots_by_field)]
+    rows: list[list[Any]] = []
+    for y, year in enumerate(law.years):
+        for f, status in enumerate(FILING_STATUSES):
+            row: list[Any] = [year, status]
+            for name in field_names:
+                slots = slots_by_field[name]
+                if name not in law.values:
+                    row.extend([float("nan")] * slots)
+                    continue
+                values = law.values[name][y, f, :slots].tolist()
+                if len(values) < slots:
+                    values.extend([float("nan")] * (slots - len(values)))
+                row.extend(values)
+            rows.append(row)
     table = pd.DataFrame(rows, columns=header)
     table.insert(0, "law", label)
     return table

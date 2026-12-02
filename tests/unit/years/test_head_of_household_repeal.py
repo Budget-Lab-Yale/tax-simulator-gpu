@@ -37,13 +37,12 @@ def bound_laws():
     reform_laws = law_by_year.bind_annual_laws(
         reform.values,
         reform.years,
-        reform.law_table,
         YEARS,
         baseline.values,
         baseline.years,
     )
     baseline_laws = law_by_year.bind_annual_laws(
-        baseline.values, baseline.years, baseline.law_table, YEARS
+        baseline.values, baseline.years, YEARS
     )
     return reform_laws, baseline_laws
 

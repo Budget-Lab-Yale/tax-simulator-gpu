@@ -45,6 +45,7 @@ def _prepared():
         tax_calculator=object(),
         price_calculator=object(),
         taxes_and_prices=None,
+        estate_calculator=object(),
         detail_request=None,
         reform_laws=object(),
         baseline_laws=object(),

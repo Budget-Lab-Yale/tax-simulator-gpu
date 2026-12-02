@@ -8,7 +8,6 @@ import pytest
 from taxmodel.behavior.conversion.sigma import (
     CLAMPED_SHARE_COLUMN,
     DEFAULTS,
-    MANIFEST,
     apply_conversions,
 )
 from tests.tolerances import CENT
@@ -108,12 +107,9 @@ def test_the_earner_splits_move_with_the_leg_they_belong_to(households):
 def test_the_module_asks_the_pricing_pass_for_nothing(households):
     """The conversion was priced in the pre-pass; the rates here go unread.
 
-    The declaration says so, and the arithmetic backs it up: handing the module
-    two wildly different sets of prices changes nothing it returns.
+    Handing the module two wildly different sets of prices changes nothing
+    it returns.
     """
-
-    assert MANIFEST["prices"] == ()
-    assert MANIFEST["discrete_prices"] == ()
 
     asked = conversions(
         [

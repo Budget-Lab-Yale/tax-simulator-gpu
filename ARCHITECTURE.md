@@ -179,13 +179,19 @@ vintage by the bridge and stored as columns (`frame/bridge.py`).
 ### D9. Behavior modules
 
 A behavior module is a plain JAX function. It takes the household
-columns, the prices under the reform's law, the prices under baseline
-law, its parameters and the household's random draws, and returns the
-columns it changed. Each module carries a manifest naming its family, the
-columns it reads and writes, and the marginal rates it reads.
-`behavior/loader.py` checks every manifest against the frame before
-anything compiles, runs the families in one fixed order written in that
-file, and composes them into the function the year calls.
+columns, the marginal tax rates under the reform's law, the marginal tax
+rates under baseline law, its parameters, and the household's random
+draws, and returns the columns it changed. Each module defines its
+default parameter values (`DEFAULTS`) and the parameter values that turn
+its response off (`ZERO_RESPONSE`).
+
+`behavior/loader.py` imports the nine response modules directly and runs
+them in one fixed order (`RESPONSE_FAMILIES`), after the capital-gains step
+(`kg_dynamics`). Scenarios without the capital-gains model run a neutral
+placeholder in the `kg_dynamics` slot and share one plain behavior step.
+Scenarios with the capital-gains model run the gains applier
+(`behavior/gains/builders.py`) in that slot, followed by the same fixed
+chain.
 
 A module follows three rules so that it compiles: `where(cond, a, b)`
 instead of `if` on data values, no change in array sizes, and no file
@@ -193,9 +199,8 @@ reads, writes or prints.
 
 Every family runs in every scenario. A scenario without a response gives
 the family its neutral parameter values, at which the module returns its
-columns unchanged. Parameters are
-in the module with citations; a calibrated value lives in a calibration
-file (D20).
+columns unchanged. Parameters live in the module with citations; a
+calibrated value lives in a calibration file (D20).
 
 ### D9a. Prices
 

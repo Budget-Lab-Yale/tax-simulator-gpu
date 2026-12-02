@@ -35,7 +35,11 @@ from taxmodel.reporting import device_sums
 from taxmodel.years import device as device_module
 from taxmodel.years import loop, one_year
 from tests.unit.years import test_one_year as fixture
-from tests.unit.years.one_scenario import taxes_then_prices, unchanged_frame
+from tests.unit.years.one_scenario import (
+    no_estate,
+    taxes_then_prices,
+    unchanged_frame,
+)
 
 YEARS = fixture.YEARS
 
@@ -51,6 +55,7 @@ def a_program(
         price_calculator=fixture.prices,
         behavior_builder=unchanged_frame,
         taxes_and_prices=taxes_then_prices(tax_calculator, fixture.prices),
+        estate_calculator=no_estate,
     )
 
 

@@ -33,11 +33,8 @@ which is the sum of the two earners' columns.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
 
 import jax.numpy as jnp
-
-from taxmodel.behavior import balance_sheet as bs
 
 Array = jnp.ndarray
 
@@ -87,51 +84,12 @@ DEFAULTS: dict[str, float] = {
 # household does not respond.
 NET_OF_TAX_RATE_FLOOR = 1e-12
 
-MANIFEST: dict[str, Any] = {
-    "name": "evasion_debacker",
-    # The function in this file that is the response.
-    "entry_point": "evasion",
-    # Each class of income is scaled by its elasticity applied to the change
-    # in the net-of-tax rate, so zero elasticities leave reported income
-    # unchanged and the three retained-reporting factors at one.
-    "zero_response": {
-        "elasticity_sole_prop_and_farm": 0.0,
-        "elasticity_pass_through": 0.0,
-        "elasticity_rent": 0.0,
-    },
-    "family": "evasion",
-    "reads": (
-        "sole_prop1",
-        "sole_prop2",
-        "farm1",
-        "farm2",
-        "part_active",
-        "part_se1",
-        "part_se2",
-        "part_passive",
-        "scorp_active",
-        "scorp_passive",
-        "rent",
-    ),
-    "writes": (
-        "sole_prop1",
-        "sole_prop2",
-        "farm1",
-        "farm2",
-        "part_active",
-        "part_se1",
-        "part_se2",
-        "part_passive",
-        "scorp_active",
-        "scorp_passive",
-        "rent",
-        *bs.EVASION_FACTOR_COLS,
-    ),
-    # One representative rate per visibility group. Each is the income-tax
-    # rate on the next dollar, with no payroll tax.
-    "prices": ("mtr_sole_prop1", "mtr_part_active", "mtr_rent"),
-    "discrete_prices": (),
-    "draws": (),
+# Zero elasticities leave reported income unchanged and the three
+# retained-reporting factors at one.
+ZERO_RESPONSE: dict[str, float] = {
+    "elasticity_sole_prop_and_farm": 0.0,
+    "elasticity_pass_through": 0.0,
+    "elasticity_rent": 0.0,
 }
 
 

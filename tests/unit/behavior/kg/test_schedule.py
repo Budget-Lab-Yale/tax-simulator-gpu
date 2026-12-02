@@ -53,9 +53,9 @@ GAIN_SHARE = 0.5
 APPRECIATION = 0.0677
 
 
-def _by_age_and_year(by_age: list[float], n_years: int = N_YEARS) -> jnp.ndarray:
-    """Repeat one column of age values across every year."""
-    return jnp.tile(jnp.asarray(by_age, dtype=jnp.float64)[:, None], (1, n_years))
+def _by_year_and_age(by_age: list[float], n_years: int = N_YEARS) -> jnp.ndarray:
+    """Repeat one row of age values across every year, [year, age]."""
+    return jnp.tile(jnp.asarray(by_age, dtype=jnp.float64)[None, :], (n_years, 1))
 
 
 def toy_inputs(
@@ -72,44 +72,44 @@ def toy_inputs(
     choice sees, as for a reform announced before it takes effect:
     realizations retime into the last year at the lower rate.
     """
-    stock = _by_age_and_year([100.0, 200.0, 300.0, 400.0, 500.0])
+    stock = _by_year_and_age([100.0, 200.0, 300.0, 400.0, 500.0])
     asset_value = stock / GAIN_SHARE
-    baseline_turnover = _by_age_and_year([0.050, 0.045, 0.040, 0.035, 0.030])
+    baseline_turnover = _by_year_and_age([0.050, 0.045, 0.040, 0.035, 0.030])
     realizations = baseline_turnover * stock
 
     # Mortality rises with age, and the two tail cells stand in for the very
     # old, where death is close to certain.
     mortality_by_age = [0.002, 0.005, 0.010, 0.030, 0.080]
-    gain_weighted_mortality = _by_age_and_year(
+    gain_weighted_mortality = _by_year_and_age(
         mortality_by_age + [0.200, 0.400], N_YEARS
     )
 
-    charity = _by_age_and_year([0.005, 0.005, 0.010, 0.020, 0.040])
+    charity = _by_year_and_age([0.005, 0.005, 0.010, 0.020, 0.040])
 
     baseline_tax_rate = jnp.full(
-        (N_EXTENDED_AGES, N_YEARS), BASELINE_GAINS_RATE, dtype=jnp.float64
+        (N_YEARS, N_EXTENDED_AGES), BASELINE_GAINS_RATE, dtype=jnp.float64
     )
     # The rise takes effect in the second year and stays.
     takes_effect = (jnp.arange(N_YEARS) >= 1).astype(jnp.float64)
-    reform_tax_rate = baseline_tax_rate + reform_rate_rise * takes_effect[None, :]
+    reform_tax_rate = baseline_tax_rate + reform_rate_rise * takes_effect[:, None]
     if announced_a_year_early:
         announced = (jnp.arange(N_YEARS) >= 2).astype(jnp.float64)
-        law_only_rate = baseline_tax_rate + reform_rate_rise * announced[None, :]
+        law_only_rate = baseline_tax_rate + reform_rate_rise * announced[:, None]
     else:
         law_only_rate = reform_tax_rate
 
-    zeros_by_age = jnp.zeros((N_AGES, N_YEARS), dtype=jnp.float64)
+    zeros_by_year = jnp.zeros((N_YEARS, N_AGES), dtype=jnp.float64)
 
     if carryover_at_death and reform_rate_rise != 0.0:
         # Half of each cell's gains keep their basis and go to the heirs; the
         # rest still get a stepped-up basis.
-        routed = jnp.full((N_AGES, N_YEARS), 0.5, dtype=jnp.float64)
+        routed = jnp.full((N_YEARS, N_AGES), 0.5, dtype=jnp.float64)
         forgiven = 1.0 - routed
-        taxed_at_death = zeros_by_age
+        taxed_at_death = zeros_by_year
     else:
-        routed = zeros_by_age
-        forgiven = jnp.ones((N_AGES, N_YEARS), dtype=jnp.float64)
-        taxed_at_death = zeros_by_age
+        routed = zeros_by_year
+        forgiven = jnp.ones((N_YEARS, N_AGES), dtype=jnp.float64)
+        taxed_at_death = zeros_by_year
 
     # Each age's stock moves to the next age; the top cell pools and points at
     # itself.
@@ -185,7 +185,7 @@ def test_the_policy_schedule_read_at_the_baseline_share_is_the_bundle_turnover()
     inputs = toy_inputs()
     bundle = solve_schedule(inputs, toy_calibration())
 
-    n_ages, n_years = inputs.baseline_turnover.shape
+    n_years, n_ages = inputs.baseline_turnover.shape
     assert bundle.reform_policy_by_gain_share.shape == (
         n_years,
         n_ages,
@@ -198,14 +198,14 @@ def test_the_policy_schedule_read_at_the_baseline_share_is_the_bundle_turnover()
             jnp.full((n_ages,), GAIN_SHARE),
         )
         rebuilt = np.clip(
-            np.asarray(bundle.long_run_turnover_scale)[:, year] * np.asarray(at_baseline)
-            + np.asarray(bundle.retiming_turnover_shift)[:, year],
+            np.asarray(bundle.long_run_turnover_scale)[year] * np.asarray(at_baseline)
+            + np.asarray(bundle.retiming_turnover_shift)[year],
             0.0,
             1.0,
         )
         np.testing.assert_allclose(
             rebuilt,
-            np.asarray(bundle.reform_turnover)[:, year],
+            np.asarray(bundle.reform_turnover)[year],
             rtol=0.0,
             atol=1e-15,
         )
@@ -215,7 +215,7 @@ def test_the_solver_refuses_an_asset_value_of_the_wrong_shape():
     """The cells' asset value is required, on the stock's own age grid."""
     inputs = toy_inputs()
     broken = dataclasses.replace(
-        inputs, baseline_asset_value=inputs.baseline_asset_value[:-1, :]
+        inputs, baseline_asset_value=inputs.baseline_asset_value[:, :-1]
     )
     with pytest.raises(ValueError, match="baseline_asset_value"):
         solve_schedule(broken, toy_calibration())
@@ -253,7 +253,7 @@ def test_raising_the_gains_rate_lowers_realizations():
     check_schedule(bundle, inputs)
 
     # Read the years in which the higher rate is in force.
-    in_force = np.asarray(bundle.rate_factor)[:, 1:]
+    in_force = np.asarray(bundle.rate_factor)[1:, :]
     assert np.all(in_force < 1.0)
 
 
@@ -305,7 +305,7 @@ def _retiming_overlay(inputs):
         baseline_realizations=inputs.baseline_realizations,
         rate_change=(
             inputs.marginal_rate_reform_law_only - inputs.marginal_rate_baseline
-        )[:N_AGES, :],
+        )[:, :N_AGES],
         timeable_share=calibration.timeable_share,
         timing_reference_wedge=calibration.timing_reference_wedge,
         timing_window=calibration.timing_window,
@@ -317,8 +317,8 @@ def test_retiming_moves_dollars_without_creating_them():
     dollars after must equal the dollars before, age by age."""
     overlay = _retiming_overlay(toy_inputs(announced_a_year_early=True))
 
-    before = np.asarray(overlay.moveable_baseline).sum(axis=1)
-    after = np.asarray(overlay.moveable_reform).sum(axis=1)
+    before = np.asarray(overlay.moveable_baseline).sum(axis=0)
+    after = np.asarray(overlay.moveable_reform).sum(axis=0)
     np.testing.assert_allclose(after, before, rtol=0.0, atol=1e-9)
 
 
@@ -332,8 +332,8 @@ def test_a_reform_announced_early_pulls_realizations_forward():
     )
     # The rate rises in year index 2, so year index 1 is the last year at the
     # lower rate.
-    assert np.all(shift[:, 1] > 0.0)
-    assert np.all(shift[:, 2] < 0.0)
+    assert np.all(shift[1, :] > 0.0)
+    assert np.all(shift[2, :] < 0.0)
 
 
 def test_unchanged_law_retimes_nothing():
@@ -348,7 +348,7 @@ def test_unchanged_law_retimes_nothing():
         timing_window=1,
     )
     np.testing.assert_array_equal(
-        np.asarray(overlay.net_shift), np.zeros((N_AGES, N_YEARS))
+        np.asarray(overlay.net_shift), np.zeros((N_YEARS, N_AGES))
     )
 
 
@@ -397,8 +397,8 @@ def test_a_higher_gains_rate_raises_the_priced_tax_on_a_deferred_dollar():
 
     # The years in which the higher rate is in force.
     assert np.all(
-        np.asarray(bundle.tax_on_deferred_gain_reform)[:, 1:]
-        > np.asarray(bundle.tax_on_deferred_gain_baseline)[:, 1:]
+        np.asarray(bundle.tax_on_deferred_gain_reform)[1:, :]
+        > np.asarray(bundle.tax_on_deferred_gain_baseline)[1:, :]
     )
 
 
@@ -420,7 +420,7 @@ def test_the_frozen_pass_pins_every_rate_to_baseline():
         np.asarray(inputs.baseline_turnover),
     )
     np.testing.assert_array_equal(
-        np.asarray(bundle.rate_factor), np.ones((N_AGES, N_YEARS))
+        np.asarray(bundle.rate_factor), np.ones((N_YEARS, N_AGES))
     )
     assert float(bundle.baseline_turnover_fit_gap) == 0.0
     # Carryover still moves gains to heirs.

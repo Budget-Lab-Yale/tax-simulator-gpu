@@ -15,8 +15,8 @@ from outside those steps:
   logit's base year;
 - the two operators that carry the stock of gain from one year to the next,
   built on the host;
-- the pre-pass's answers laid out the way the schedule solver reads them, age
-  by year on the longer age grid the selling choice is solved on;
+- the pre-pass's answers laid out for the schedule solver, year by age on the
+  longer age grid the selling choice is solved on;
 - the choice between the frozen solve and the behavioral one.
 """
 
@@ -129,12 +129,12 @@ def mortality_above_the_top_code_for_tax_units(
     percent at age 81, most of which is the filing convention rather than
     ageing.
 
-    ``probability_of_death`` is [age 81 through 119, year], and
+    ``probability_of_death`` is [year, age 81 through 119], and
     ``joint_share_of_gain`` is one number per year.
     """
 
     q = jnp.asarray(probability_of_death, dtype=jnp.float64)
-    w = jnp.asarray(joint_share_of_gain, dtype=jnp.float64)[None, :]
+    w = jnp.asarray(joint_share_of_gain, dtype=jnp.float64)[:, None]
     return (1.0 - w) * q + w * q * q
 
 
@@ -152,65 +152,56 @@ def stock_operators(heir_age_shares: Array, n_cells: int) -> tuple[Array, Array]
 
 
 def schedule_inputs_for_run(
-    cells: prepass.PrepassResult,
+    population: prepass.PopulationAgeCells,
     death_shares: regime.DeathShares,
     *,
+    marginal_rate_baseline: Array,
+    marginal_rate_reform: Array,
+    marginal_rate_reform_law_only: Array,
     discount_factor_by_year: Sequence[float],
     mortality_above_top_code: Array,
     operators: tuple[Array, Array],
 ) -> ScheduleInputs:
-    """Lay the pre-pass's answers out the way the schedule solver reads them.
+    """Assemble the schedule solver's inputs from the population cells and prices.
 
-    The pre-pass works year by year and hands back arrays with the year first,
-    because that is the order a run's frames arrive in.  The solver works age
-    by age within a year and takes the age first.  This turns the one into the
-    other, stretches everything the selling choice reads onto the longer age
-    grid, and builds the two operators (one moving each age's stock to the next
-    age, the other routing a decedent's gains to the ages of their heirs).
+    Every year-varying 2D array is shaped year by age; the two square operators
+    (aging and heirs) are shaped age by age. Mortality and the three marginal
+    tax rates are stretched onto the longer age grid through age 119 here
+    (``inputs.extend_to_choice_grid``), using Social Security life tables for
+    mortality past age 80 and repeating age 80's value for tax rates. Charity,
+    turnover, and death shares are stretched later in ``solve_schedule``.
 
-    Everything past the top-coded age of 80 repeats age 80's value, except
-    mortality, which comes from the Social Security life tables because the
-    model has no cell above 80.  Turnover is held flat there (see
-    ``inputs.extend_to_choice_grid``).
-
-    ``mortality_above_top_code`` is shaped [age 81 through 119, year], already
-    on the tax-unit convention the cells use
-    (:func:`mortality_above_the_top_code_for_tax_units`).
+    ``mortality_above_top_code`` is shaped [year, age 81 through 119], on the
+    tax-unit convention (:func:`mortality_above_the_top_code_for_tax_units`).
 
     ``operators`` is the aging operator and the heir operator
     (:func:`stock_operators`), which the batched solve builds once per run.
     """
 
-    baseline = cells.cells
-    # The pre-pass's cells are laid out year by age and everything below is age
-    # by year, so each array is transposed here.
-    stock = baseline.stock.T
-    realizations = baseline.realizations.T
-    turnover = baseline.turnover.T
-    charity = jnp.clip(baseline.charitable_bequest_share.T, 0.0, 1.0)
+    charity = jnp.clip(population.charitable_bequest_share, 0.0, 1.0)
 
     # The chance that the holder of a dollar of unrealized gain dies during the
     # year.  It differs from the chance that a taxpayer in the cell dies,
     # because mortality and holdings vary together within an age cell.
-    mortality = stepper.effective_mortality(baseline).T
+    mortality = stepper.effective_mortality(population)
     aging, heirs = operators
 
     return ScheduleInputs(
-        baseline_gain_stock=stock,
-        baseline_realizations=realizations,
-        baseline_turnover=turnover,
+        baseline_gain_stock=population.stock,
+        baseline_realizations=population.realizations,
+        baseline_turnover=population.turnover,
         charity_probability=charity,
-        baseline_asset_value=cells.tracked_asset_value.T,
+        baseline_asset_value=population.tracked_asset_value,
         death_share_forgiven=death_shares.forgiven,
         death_share_routed_to_heirs=death_shares.routed_to_heirs,
         death_share_taxed_at_death=death_shares.taxed_at_death,
         gain_weighted_mortality=extend_to_choice_grid(
             mortality, jnp.asarray(mortality_above_top_code, dtype=jnp.float64)
         ),
-        marginal_rate_baseline=extend_to_choice_grid(cells.marginal_rate_baseline),
-        marginal_rate_reform=extend_to_choice_grid(cells.marginal_rate_reform),
+        marginal_rate_baseline=extend_to_choice_grid(marginal_rate_baseline),
+        marginal_rate_reform=extend_to_choice_grid(marginal_rate_reform),
         marginal_rate_reform_law_only=extend_to_choice_grid(
-            cells.marginal_rate_reform_law_only
+            marginal_rate_reform_law_only
         ),
         aging_operator=aging,
         heir_operator=heirs,

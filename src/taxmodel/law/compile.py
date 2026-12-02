@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -149,10 +149,6 @@ class CompiledLaw:
     to `years` and to FILING_STATUSES. `active` is false where the law has
     nothing: a slot beyond the schedule's length, or a year before the first the
     author stated a value for.
-
-    `table_slots` is empty for a law compiled on its own and filled in when
-    several laws are compiled together and share one layout (`law/batch.py`).
-    It affects only the layout, never the values.
     """
 
     alternative: str
@@ -162,18 +158,10 @@ class CompiledLaw:
     active: dict[str, np.ndarray]
     schema: dict[str, FieldSpec]
     replacements: list[Replacement]
-    # The number of numbered columns a field takes in the wide law table, where
-    # the batch gives it more than the slots this law fills. Empty means every
-    # field gets exactly the slots it fills.
-    table_slots: dict[str, int] = field(default_factory=dict)
 
     @property
     def field_names(self) -> tuple[str, ...]:
         return tuple(self.schema)
-
-    def columns_in_table(self, name: str) -> int:
-        """The number of columns of the wide law table this field takes."""
-        return max(self.table_slots.get(name, 0), self.schema[name].slots_used)
 
     def differentiable_mask(self, name: str) -> np.ndarray:
         """The entries of a field that belong in the differentiable parameter
@@ -194,7 +182,7 @@ class CompiledLaw:
         """Column names of the wide law table, in order."""
         columns: list[str] = []
         for name in self.schema:
-            slots = self.columns_in_table(name)
+            slots = self.schema[name].slots_used
             if slots <= 1:
                 columns.append(name)
             else:
@@ -209,7 +197,7 @@ class CompiledLaw:
             for f, status in enumerate(FILING_STATUSES):
                 row: list[Any] = [year, status]
                 for name in self.schema:
-                    slots = max(self.columns_in_table(name), 1)
+                    slots = max(self.schema[name].slots_used, 1)
                     row.extend(self.values[name][y, f, :slots].tolist())
                 rows.append(row)
         return header, rows

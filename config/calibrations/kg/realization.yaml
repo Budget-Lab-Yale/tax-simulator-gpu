@@ -1,20 +1,16 @@
 # Generated file -- written by the calibrate command, not by hand.
 #
-# The two calibrated response parameters of the capital gains model, and the
-# record of the fit that produced them. `taxmodel-calibrate` rewrites the whole
-# file; anything typed in here by hand is lost the next time it runs.
+# The two calibrated response parameters of the capital gains model and the
+# record of the solve that produced them. `taxmodel-calibrate` rewrites the
+# whole file; manual edits are lost on the next calibration run.
 #
-# Read by the behavior leg. A scenario reaches these values by binding the
-# `realization` piece of kg_dynamics to this file; a sweep over either number binds
-# a different file of the same shape, so the grid point is recorded in the
-# vintage.
+# A scenario reads these values by binding `kg_dynamics: realization:` in its
+# behavior leg. A parameter sweep binds a separate file of the same shape.
 #
-# Each entry's `derived_under` block holds the data vintages the fit ran under.
-# A run on other vintages stops on the staleness check; the ways past are
-# re-running the calibrate command, overriding the value in an alternative, or
-# `--accept-stale-calibration`. `fitted_at` holds the declared targets and the
-# commit of the model the fit ran against; the achieved moments and the other
-# notes on the solve are in derived_internals.yaml.
+# Each parameter entry records the upstream data vintages it was fitted under
+# in `derived_under`. The top-level `derivation` block records the targets
+# file, target values, achieved moments, git commit, date, and solver notes.
+# To change a target, edit the targets file and run `taxmodel-calibrate`.
 
 _channel:
   role: state
@@ -34,10 +30,6 @@ eta:
     macro_projections: '2026110912'
   invalidated_by: []
   rederive: taxmodel-calibrate
-  fitted_at:
-    git_commit: 9b1c79bfd17e570f6f826ab9d5367847f643e368
-    permanent_realization_elasticity: -0.6
-    transitory_realization_elasticity: 1.2
 
 timeable_share:
   value: 0.26187705215516954
@@ -52,7 +44,16 @@ timeable_share:
     macro_projections: '2026110912'
   invalidated_by: []
   rederive: taxmodel-calibrate
-  fitted_at:
-    git_commit: 9b1c79bfd17e570f6f826ab9d5367847f643e368
+
+derivation:
+  derived_from: config/calibrations/kg/targets.yaml
+  targets:
     permanent_realization_elasticity: -0.6
     transitory_realization_elasticity: 1.2
+  achieved_moments:
+    permanent_realization_elasticity: -0.6000023072363357
+    transitory_realization_elasticity: 1.199998794009094
+  git_commit: 9b1c79bfd17e570f6f826ab9d5367847f643e368
+  date: '2026-11-09'
+  notes: Newton's method converged in 1 step; the furthest a moment finished from
+    its target was 2.31e-06.

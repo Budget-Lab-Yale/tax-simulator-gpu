@@ -40,6 +40,7 @@ from taxmodel.scenario.provenance import (
     resolve_scenario_provenance,
 )
 from taxmodel.taxes import marginal_rates, statutory_order
+from taxmodel.taxes.calc.estate import calc_estate
 from taxmodel.years import (
     one_year,
     wealth_arithmetic,
@@ -177,7 +178,6 @@ def bind_baseline_laws(
     return law_by_year.bind_annual_laws(
         baseline_scenario.values,
         baseline_scenario.years,
-        baseline_scenario.law_table,
         years,
     )
 
@@ -214,7 +214,6 @@ def stacked_annual_laws(
         reform_laws = law_by_year.bind_annual_laws(
             scenario.values,
             scenario.years,
-            scenario.law_table,
             years,
             baseline_scenario.values,
             baseline_scenario.years,
@@ -230,10 +229,12 @@ def make_calculators(
     worlds.TaxCalculator,
     worlds.PriceCalculator,
     worlds.TaxesAndPrices,
+    worlds.EstateCalculator,
     bool,
 ]:
     """Build the tax calculator, the marginal-rate calculator, their combined
-    form, and the charitable double-run switch.
+    form, the standalone estate calculator, and the charitable double-run
+    switch.
 
     Each calculator takes the year's
     :class:`~taxmodel.scenario.law_by_year.AnnualLaw` and reads the bound
@@ -243,11 +244,16 @@ def make_calculators(
     are taxed and priced under the same law. It runs the calculators once and
     takes the marginal rates as derivatives of that run.
 
+    The standalone estate calculator runs ``calc_estate`` directly with no
+    income-tax pass, for recomputing the estate tax with the §2053 deduction
+    after gains deemed realized at death are priced. When ``estate_params`` is
+    ``None`` it returns an empty dictionary, matching ``run_taxes``.
+
     Whether the law lets a filer choose where to report a charitable gift is
     settled once for the whole projection by
     ``statutory_order.charity_double_run_for_projection``, which rejects a law
     that answers differently in different years. The answer is returned as the
-    fourth item because two scenarios can share a compiled program only when
+    fifth item because two scenarios can share a compiled program only when
     they answer it the same way.
     """
     double_run = statutory_order.charity_double_run_for_projection(
@@ -269,7 +275,12 @@ def make_calculators(
             records, law.calculator, estate_params, double_run=double_run
         )
 
-    return taxes, standard_prices, standard_taxes_and_prices, double_run
+    def estate(records, law):
+        if estate_params is None:
+            return {}
+        return calc_estate(records, law.calculator.estate, estate_params)
+
+    return taxes, standard_prices, standard_taxes_and_prices, estate, double_run
 
 
 
@@ -411,6 +422,9 @@ class PreparedScenario:
     # Calculator returning the mechanical frame's liabilities and marginal
     # rates under the reform's law from one run.
     taxes_and_prices: object
+    # Standalone estate calculator for recomputing estate tax with the §2053
+    # deduction for income tax on gains deemed realized at death.
+    estate_calculator: object
     switch_fingerprint: str
     haircut_cap: float
     provenance: Provenance
@@ -701,7 +715,7 @@ def prepare_scenario(
         config_root,
     )
     reform_year_laws = reform_series.by_year
-    taxes, prices, taxes_and_prices, double_run = make_calculators(
+    taxes, prices, taxes_and_prices, estate_calculator, double_run = make_calculators(
         reform_year_laws, requested, scenario.estate_params
     )
     return PreparedScenario(
@@ -720,6 +734,7 @@ def prepare_scenario(
         tax_calculator=taxes,
         price_calculator=prices,
         taxes_and_prices=taxes_and_prices,
+        estate_calculator=estate_calculator,
         # The two switches that decide which functions run: the charitable
         # double-run switch, and whether the corporate step leaves realized
         # gains to the gains model. Scenarios share calculators only when both

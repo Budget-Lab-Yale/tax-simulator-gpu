@@ -36,7 +36,7 @@ import pandas as pd
 from taxmodel.frame import steps_jax, widowhood
 from taxmodel.frame.population import PopulationSource
 from taxmodel.scenario.law_by_year import AnnualLaw, cpi_level_series
-from taxmodel.taxes.calc.payroll import calc_pr
+from taxmodel.taxes.calc.payroll import calc_employer_fica
 from taxmodel.years import income_adjustments
 
 Array = jnp.ndarray
@@ -61,8 +61,9 @@ DONOR_CLUSTER_GROSS_ESTATE_FLOOR = 5e6
 # - "valid", the Population validity mask for the year, which the runner puts
 #   in the raw arrays under this name;
 # - "year", the calendar year, passed to the frame steps as a scalar;
-# - the annual law columns, the wide law table's row for this year and the four
-#   filing statuses, built by annual_frame_law_columns_for_years;
+# - the annual frame law columns, one entry per parameter in
+#   `law/batch.FRAME_LAW_COLUMNS` for this year and the four filing statuses,
+#   built by annual_frame_law_columns_for_years;
 # - the CPI level series, spliced CPI-U and chained CPI-U levels from the run's
 #   growth-rate table, built once on the host by cpi_level_series.
 
@@ -166,7 +167,7 @@ def apply_reform_income_adjustments(
         corporate_gain_share=corporate_gain_share,
         gain_dynamics_active=gain_dynamics_active,
     )
-    baseline_payroll = calc_pr(adjusted, law.baseline_payroll)
+    baseline_payroll = calc_employer_fica(adjusted, law.baseline_payroll)
     baseline_wages1 = adjusted["wages_base1"] + adjusted["tips1"] + adjusted["ot1"]
     baseline_wages2 = adjusted["wages_base2"] + adjusted["tips2"] + adjusted["ot2"]
     return income_adjustments.apply_employer_payroll_adjustment(
