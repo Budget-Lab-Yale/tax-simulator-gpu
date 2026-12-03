@@ -88,7 +88,8 @@ class SimulationRun:
     # The capital-gains model's exports from the device: one [year, age cell]
     # array of weighted rate sums per name in
     # `behavior/gains/builders.GainsRatePricers`, plus the conversion
-    # channel's per-household columns. Empty for a run without the gains model.
+    # channel's per-household columns. Empty for a run without the gains model
+    # and for the final execution of a gains group.
     gains_rate_exports: dict[str, Array] = field(default_factory=dict)
     distribution_table: np.ndarray | None = None
 

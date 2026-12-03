@@ -418,7 +418,8 @@ def apply_cell_table(
     extra_realizations = cell("extra_realizations")
     deemed_factor = cell("deemed_factor")
     baseline_realizations = cell("baseline_realizations")
-    baseline_stock = cell("baseline_stock")
+    cell_baseline_stock = cell_table_column(cell_table, "baseline_stock")
+    baseline_stock = cell_baseline_stock[row]
     equivalent_tax_rate_baseline = cell("equivalent_tax_rate_baseline")
     equivalent_tax_rate_scenario = cell("equivalent_tax_rate_scenario")
 
@@ -470,8 +471,6 @@ def apply_cell_table(
 
     # The cell's extra realizations with and without the markdown debit, from
     # the formula the stored `extra_realizations` was built with.
-    cell_baseline_stock = cell_table_column(cell_table, "baseline_stock")
-
     def extra_realizations_with_debit(debit: Array) -> Array:
         return extra_realizations_from_stock_change(
             cell_table_column(cell_table, "scenario_realization_rate"),
@@ -480,10 +479,10 @@ def apply_cell_table(
             cell_baseline_stock,
         )
 
-    markdown_extra_cell = extra_realizations_with_debit(
+    markdown_change_by_cell = extra_realizations_with_debit(
         cell_table_column(cell_table, "corporate_gain_debit")
     ) - extra_realizations_with_debit(jnp.zeros_like(cell_baseline_stock))
-    markdown_gains_change = markdown_extra_cell[row] * allocation
+    markdown_gains_change = markdown_change_by_cell[row] * allocation
 
     stakes = gain_after_the_home_sale_exclusion(
         gain_by_class(

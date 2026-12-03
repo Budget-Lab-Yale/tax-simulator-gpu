@@ -313,24 +313,30 @@ def test_the_population_cells_are_the_ones_the_pre_pass_builds(macro_root):
         ) < 1e-6
 
 
-def test_population_prepass_returns_host_cell_weights_and_drops_records(macro_root):
-    """The fused pre-pass matches prepass.cell_weights_by_year on the host and
-    keeps per-household records off SharedSolveInputs."""
+def test_population_prepass_returns_host_cell_weights_and_conversion_indexes(
+    macro_root,
+):
+    """The population pre-pass matches cell_weights_by_year and flags dependent filers."""
 
-    records = [households() for _ in YEARS]
+    base = households()
+    n_households = len(base["weight"])
+    dep_status = np.zeros(n_households, dtype=np.float64)
+    dep_status[0] = 1.0
+    records = [{**base, "dep_status": dep_status} for _ in YEARS]
     result = many_scenarios.population_prepass(
         records,
         YEARS,
         macro_root=macro_root,
         charity=prepass.read_charitable_bequest_settings(),
     )
-    assert not hasattr(result.shared, "records")
 
     expected = prepass.cell_weights_by_year(records)
     assert isinstance(result.cell_weights.cell_row, np.ndarray)
     assert isinstance(result.cell_weights.weighted_realizations, np.ndarray)
     assert isinstance(result.cell_weights.weighted_stock, np.ndarray)
-    np.testing.assert_array_equal(result.cell_weights.cell_row, np.asarray(expected.cell_row))
+    np.testing.assert_array_equal(
+        result.cell_weights.cell_row, np.asarray(expected.cell_row)
+    )
     np.testing.assert_allclose(
         result.cell_weights.weighted_realizations,
         np.asarray(expected.weighted_realizations),
@@ -341,5 +347,8 @@ def test_population_prepass_returns_host_cell_weights_and_drops_records(macro_ro
     )
     assert result.conversion_weight.dtype == np.float64
     assert result.conversion_age_index.dtype == np.int32
-    np.testing.assert_array_equal(result.conversion_age_index, result.cell_weights.cell_row)
-
+    assert (result.conversion_age_index[:, 0] == -1).all()
+    np.testing.assert_array_equal(
+        result.conversion_age_index[:, 1:],
+        result.cell_weights.cell_row[:, 1:],
+    )

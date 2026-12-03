@@ -356,7 +356,7 @@ def population_age_cells_and_weights(
     charity: CharitableBequestSettings,
     n_ages: int = KG_N_AGES,
 ) -> tuple[PopulationAgeCells, Array, CellWeights, Array]:
-    """One year's population age cells, top-cell joint share, and cell weights.
+    """One year's population age cells, top-cell joint share, cell weights, and conversion age index.
 
     Computes the eight reform-invariant age-cell fields together with the three
     quantities that share the same household-level cell assignment and gain

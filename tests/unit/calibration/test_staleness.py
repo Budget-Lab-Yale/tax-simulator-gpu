@@ -354,7 +354,7 @@ def test_changed_gains_model_code_only_warns(tmp_path):
     found.raise_if_stopping()
 
 
-def test_git_diff_is_memoized_across_scenarios(tmp_path, monkeypatch):
+def test_git_diff_runs_once_per_commit_across_scenarios(tmp_path, monkeypatch):
     """Multi-scenario sweeps run git diff once per unique derivation commit."""
     behavior = behavior_leg(tmp_path, derivation(current_commit()))
     calls = 0
@@ -369,7 +369,8 @@ def test_git_diff_is_memoized_across_scenarios(tmp_path, monkeypatch):
     monkeypatch.setattr(staleness.subprocess, "run", counting_run)
     try:
         for _ in range(3):
-            assert staleness.check_for_run(behavior, VINTAGES, repo_root=REPO_ROOT).clean
+            found = staleness.check_for_run(behavior, VINTAGES, repo_root=REPO_ROOT)
+            assert found.clean
         assert calls == 1
     finally:
         staleness._git_diff_names.cache_clear()

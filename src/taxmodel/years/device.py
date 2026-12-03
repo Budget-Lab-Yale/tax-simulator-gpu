@@ -392,10 +392,10 @@ class _ResidentScenario:
 
     The small ones (the law, the wealth profile, the behavioral parameters)
     are put on the device once and stay there; a thirty-year law is a few
-    megabytes. The capital-gains tables are kept on the host: their conversion
-    columns are eighteen per-household columns for every year of the window,
-    about a gigabyte a scenario, and the year loop needs one year of them at a
-    time.
+    megabytes. The capital-gains tables are kept on the host: a priced
+    conversion table holds five per-household legs for every year of the
+    window (about 250 megabytes a scenario), and the year loop needs one year
+    of them at a time.
     """
 
     name: str
@@ -813,7 +813,7 @@ def put_the_run_on_the_device(
     # every scenario and are per household for every year of the window, so
     # they are held on the host and one year of each is sent to the device per
     # year.
-    heir_by_year = _on_the_host(one_year.heir_arrays(heir_structure, requested_years))
+    heir_by_year = one_year.heir_arrays(heir_structure, requested_years)
     cell_weights_by_year = _on_the_host(gains_cell_weights)
     resident = [_make_resident(scenario, n_years, device) for scenario in scenarios]
 

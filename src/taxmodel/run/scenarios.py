@@ -291,8 +291,9 @@ class PartitionInputs:
     years, the configuration root, the population block, each scenario's
     resolved provenance, the heir structure, the behavior step for scenarios
     without the gains model, and the writer each finished group is handed to.
-    Inputs that vary by family (the shared gains pieces, the group size, and
-    the family's compiled-program cache) are local to the family.
+    Inputs that vary by family (the group size and the family's
+    compiled-program cache) are local to the family; shared gains pieces are
+    built once per partition when any family runs the gains model.
     """
 
     scenarios: tuple[ScenarioSpec, ...]
@@ -774,9 +775,9 @@ def batch_scenario(
     behavioral cell tables for the second execution. When it is left out, the
     conventional world runs on the do-nothing tables, which is the first
     execution. ``conversions`` is the solved [year, household, leg]
-    conversion table. For the first execution of a converting scenario a
-    zero-filled table of the same shape stands in, so both executions present
-    the compiled program the same shapes.
+    conversion table. For the first execution and for scenarios that price no
+    conversions, a zero-filled table of the same shape stands in so every
+    scenario in the family presents the compiled program the same shapes.
     """
     program = loop.ScenarioProgram(
         switch_fingerprint=ready.switch_fingerprint,

@@ -291,7 +291,7 @@ def test_the_bridge_carries_the_per_asset_cost_basis_through_unchanged(converted
 
 
 def test_bridge_read_handles_missing_weight_unsorted_years_and_draw_checks(
-    converted,
+    converted, monkeypatch
 ):
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -301,12 +301,20 @@ def test_bridge_read_handles_missing_weight_unsorted_years_and_draw_checks(
     reversed_years = population.population_from_bridge(converted, [2027, 2026])
     assert population_checks.population_differences(forward, reversed_years) == []
 
+    # Capping the read pool to one thread exercises queuing the next year as
+    # each read finishes, and matches the year-by-year reader byte for byte.
+    monkeypatch.setattr(population, "YEAR_FILE_READ_THREADS", 1)
+    streamed = population.population_from_bridge(converted, [2026, 2027])
+    assert population_checks.population_differences(forward, streamed) == []
+
     # A present record with a missing weight receives zero weight under both
     # bridge readers.
     path_2026 = prepare.bridge_year_path(converted, 2026)
     table_2026 = pq.read_table(path_2026)
+    ids_2026 = table_2026["id"].to_numpy(zero_copy_only=False)
+    row_11_2026 = int(np.flatnonzero(ids_2026 == 11)[0])
     weights = table_2026["weight"].to_numpy(zero_copy_only=False).copy()
-    weights[0] = np.nan
+    weights[row_11_2026] = np.nan
     weight_index = table_2026.schema.get_field_index("weight")
     pq.write_table(
         table_2026.set_column(weight_index, "weight", pa.array(weights)),
@@ -317,14 +325,17 @@ def test_bridge_read_handles_missing_weight_unsorted_years_and_draw_checks(
     assert block.year(2026).values["weight"].tobytes() == (
         from_disk.year(2026).values["weight"].tobytes()
     )
-    assert block.year(2026).values["weight"][0] == 0.0
+    slot_11 = int(np.flatnonzero(block.universe.ids == 11)[0])
+    assert block.year(2026).values["weight"][slot_11] == 0.0
 
     # Corrupting one record's draw in the second year stops the bridge read.
     path_2027 = prepare.bridge_year_path(converted, 2027)
     table_2027 = pq.read_table(path_2027)
+    ids_2027 = table_2027["id"].to_numpy(zero_copy_only=False)
+    row_11_2027 = int(np.flatnonzero(ids_2027 == 11)[0])
     draw_name = prepare.DRAW_COLUMNS[0]
     draws = table_2027[draw_name].to_numpy(zero_copy_only=False).copy()
-    draws[0] = (draws[0] + 0.5) % 1.0
+    draws[row_11_2027] = (draws[row_11_2027] + 0.5) % 1.0
     draw_index = table_2027.schema.get_field_index(draw_name)
     pq.write_table(
         table_2027.set_column(draw_index, draw_name, pa.array(draws)),

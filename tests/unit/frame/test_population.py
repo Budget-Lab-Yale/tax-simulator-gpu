@@ -168,11 +168,11 @@ def test_slots_for_year_rejects_unknown_duplicate_and_mismatched_ids():
     # and the unknown-id check runs before duplicate detection.
     with pytest.raises(
         ValueError,
-        match="4 records in 2026 are not members of the record universe",
+        match="5 records in 2026 are not members of the record universe",
     ):
         population.population_from_arrays(
             {
-                2026: {"id": np.array([5, 15, 25, 25]), "weight": np.ones(4)},
+                2026: {"id": np.array([5, 15, 25, 25, 35]), "weight": np.ones(5)},
                 2027: {"id": np.array([20, 30]), "weight": np.ones(2)},
             },
             record_universe,

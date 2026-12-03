@@ -208,14 +208,7 @@ def _values_on_slots(
     year: int,
     value_names: Sequence[str],
 ) -> dict[str, np.ndarray]:
-    """One year's value columns, scattered from file order into slot order.
-
-    A slot with no record this year receives zero for every field except
-    filing status, which receives 1 for Single because zero is not a filing
-    status. A present record whose weight is missing receives zero weight.
-    Missing values in all other present fields stay missing, because a missing
-    spouse age, for example, carries information.
-    """
+    """One year's value columns, scattered from file order into slot order."""
     columns = _empty_values((universe.n_slots,), value_names)
     _scatter_year_values(columns, arrays, slots, year, value_names)
     return columns
@@ -265,10 +258,11 @@ class Population:
 
     `values` holds one array per ordinary field, with shape `[year, slot]`:
     float64 for a dollar amount, and a 16-bit integer for the whole-number
-    columns named in `prepare.NARROW_WHOLE_NUMBER_COLUMNS`. The `values` arrays
-    are never written to after construction. `draws` holds one
-    float64 array per random field, with one value per slot. `field_names`
-    preserves the source column order, and `dropped_text_columns` records source columns that no calculator reads.
+    columns named in `prepare.NARROW_WHOLE_NUMBER_COLUMNS`. `values` and
+    `universe.valid` are never written to after construction. `draws` holds
+    one float64 array per random field, with one value per slot.
+    `field_names` preserves the source column order, and
+    `dropped_text_columns` records source columns that no calculator reads.
     """
 
     universe: prepare.RecordUniverse
@@ -546,7 +540,7 @@ def _read_bridge_metadata(
     years: Sequence[int],
     seed: int,
 ) -> _BridgeMetadata:
-    """Read each bridge year's schema, ids, and random draws.
+    """Check the bridge seed and read each year's columns, ids, and draws.
 
     Two small passes over the year-files settle the field names, text columns
     to drop, the record universe, each year's slot mapping, and each record's
@@ -555,11 +549,6 @@ def _read_bridge_metadata(
     years = [int(year) for year in years]
     check_bridge_seed(bridge_root, seed)
     read_threads = max(1, min(YEAR_FILE_READ_THREADS, len(years)))
-
-    def read_draws(year: int) -> tuple[dict[str, np.ndarray], tuple[str, ...]]:
-        return prepare.read_bridge_year_arrays(
-            bridge_root, year, columns=["id", *draw_names]
-        )
 
     with ThreadPoolExecutor(max_workers=read_threads) as pool:
         columns_by_year = list(
@@ -580,6 +569,12 @@ def _read_bridge_metadata(
         }
         field_names = field_names_from_columns(numeric_by_year)
         draw_names = draw_columns_among(field_names)
+
+        def read_draws(year: int) -> tuple[dict[str, np.ndarray], tuple[str, ...]]:
+            return prepare.read_bridge_year_arrays(
+                bridge_root, year, columns=["id", *draw_names]
+            )
+
         ids_and_draws = [arrays for arrays, _ in pool.map(read_draws, years)]
 
     year_ids = {

@@ -55,7 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=files.DEFAULT_REALIZATION_FILE,
         help=(
             "realization calibration file to write, holding the fitted "
-            "parameters, data vintages, and derivation record"
+            "parameters, data vintages, and derivation record (also read for "
+            "starting values if it already exists)"
         ),
     )
     parser.add_argument(
@@ -144,8 +145,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{target_definitions.TOP_RATE_DIVISOR:g} top-rate divisor."
     )
 
-    # Start Newton's method at the target realization file if it already exists,
-    # otherwise fall back to the default calibration file.
+    # Start Newton's method at the values in the file this run will overwrite,
+    # if it exists; otherwise at the values in the default calibration file.
     starting_file = (
         args.realization_file
         if args.realization_file.is_file()

@@ -37,9 +37,8 @@ from taxmodel.behavior.kg.prepass import DEFAULT_SETTINGS_FILE
 from taxmodel.behavior.kg.stock_inputs import KG_N_AGES
 from taxmodel.calibration.files import (
     DEFAULT_REALIZATION_FILE,
-)
-from taxmodel.calibration.files import (
-    REALIZATION_KEY as REALIZATION_PIECE,
+    REALIZATION_KEY,
+    file_named_by_behavior,
 )
 from taxmodel.law.compile import FILING_STATUSES
 
@@ -245,7 +244,7 @@ def read_calibration(
     elasticity binds a different file of the same shape.
     """
     return read_fitted_calibration(
-        behavior_leg.kg_dynamics.get(REALIZATION_PIECE) or DEFAULT_REALIZATION_FILE,
+        file_named_by_behavior(behavior_leg, REALIZATION_KEY, DEFAULT_REALIZATION_FILE),
         settings_file,
     )
 
@@ -256,8 +255,8 @@ def read_fitted_calibration(
 ) -> Calibration:
     """The two fitted numbers from one calibration file.
 
-    A caller without a behavior leg (the calibrate command) uses this to read
-    the default file.
+    Used directly by callers without a behavior leg, such as the calibrate
+    command reading starting values from the target or default file.
     """
     judgments = read_response_settings(settings_file)
     realization_file = Path(realization_file)

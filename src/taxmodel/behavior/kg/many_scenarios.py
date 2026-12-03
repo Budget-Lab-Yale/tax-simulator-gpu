@@ -196,7 +196,7 @@ for _registered in (
 
 
 # ---------------------------------------------------------------------------
-# Building the shared half, once per run
+# Building the shared half, once per partition
 # ---------------------------------------------------------------------------
 
 
@@ -248,9 +248,8 @@ def population_prepass(
     """Population age cells, stock operators, host cell weights, and conversion indexes.
 
     Built once per partition in a single compiled pass over all years. The
-    stacked per-household records are not retained on ``SharedSolveInputs``,
-    and the per-household cell weights and conversion age indexes are copied to
-    host NumPy arrays once here.
+    per-household cell weights and conversion age indexes are copied to host
+    NumPy arrays here.
     """
 
     stacked = (
@@ -338,7 +337,7 @@ def _population_cells_program(
     charity: prepass.CharitableBequestSettings,
     n_ages: int,
 ) -> tuple[prepass.PopulationAgeCells, Array, prepass.CellWeights, Array]:
-    """Population age cells, top-cell joint share, and cell weights, every year at once."""
+    """Population age cells, top-cell joint share, cell weights, and conversion age index, every year at once."""
 
     def one_year(
         year_records: dict[str, Array], deflator: Array
@@ -403,8 +402,7 @@ def scenario_cells(
     simulated and the behavioral one between the two executions) read the same
     cells, because neither the exclusions nor the corporate exposure depends on
     a rate, so this one compiled program runs once per group. ``records`` is
-    the stacked [year, household] dict from :func:`stack_records`, passed in
-    explicitly so the caller can release it as soon as the cells are computed.
+    the stacked [year, household] dict from :func:`stack_records`.
     """
 
     def one_year(

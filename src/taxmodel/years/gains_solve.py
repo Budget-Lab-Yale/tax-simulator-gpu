@@ -115,7 +115,7 @@ Array = jnp.ndarray
 
 @dataclass(frozen=True)
 class GainsSolveGroup:
-    """The inputs a group of gains scenarios shares, prepared once per run.
+    """The inputs a group of gains scenarios shares, prepared once per group.
 
     ``shared`` is the population and economy inputs the batched program reads,
     and ``cells`` each scenario's two law-dependent age-cell fields. The cells
@@ -138,8 +138,7 @@ class GainsSolveGroup:
 
     ``conversion_weight`` and ``conversion_age_index`` are host NumPy arrays
     shaped [year, household] (float64 and int32, with -1 for dependent filers)
-    used by :func:`build_conversion_pool` without retaining stacked device
-    records across executions.
+    used by :func:`build_conversion_pool`.
     """
 
     scenario_ids: tuple[str, ...]
@@ -229,8 +228,7 @@ def prepare_gains_solve_group(
 
     When ``shared``, ``conversion_weight``, and ``conversion_age_index`` are
     passed in from the partition's pre-pass, only the law-dependent scenario
-    cells are computed here. Stacked device records are released as soon as
-    ``scenario_cells`` returns.
+    cells are computed here.
 
     ``equity_markdowns`` are the markdowns from the eroded-base corporate
     paths and ``mechanical_equity_markdowns`` those from the fixed-base paths.

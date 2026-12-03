@@ -19,6 +19,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.tree_util import register_dataclass
@@ -157,10 +158,11 @@ def runtime_tables(
     read by the conversion module in every gains scenario. The caller passes a
     zero-filled table of the full shape for the first execution and for
     scenarios that price no conversions, so every scenario in the family
-    presents the compiled program the same shapes. When given a NumPy array, it
-    is kept on the host without copying it to the device. Left out (for unit
-    tests that run the applier without a conversion module), the table has zero
-    households.
+    presents the compiled program the same shapes. It is always kept on the
+    host as a float64 NumPy array (copying off the device when a device array
+    arrives, and preserving a broadcast view without copying). Left out (for
+    unit tests that run the applier without a conversion module), the table
+    has zero households.
 
     ``mechanical_frozen_cell_tables`` is the frozen pass with the corporate
     markdown subtracted from the stock. Left out, the mechanical worlds read
@@ -180,7 +182,7 @@ def runtime_tables(
         else jnp.asarray(behavioral_cell_tables)
     )
     if conversions is None:
-        conversions_array: Array | np.ndarray = np.zeros(
+        conversions_array: np.ndarray = np.zeros(
             (n_years, 0, len(stock_inputs.CONVERSION_LEGS)), dtype=np.float64
         )
     elif isinstance(conversions, np.ndarray):
@@ -190,7 +192,7 @@ def runtime_tables(
             else np.asarray(conversions, dtype=np.float64)
         )
     else:
-        conversions_array = jnp.asarray(conversions, dtype=jnp.float64)
+        conversions_array = np.asarray(jax.device_get(conversions), dtype=np.float64)
     realized_at_death = jnp.asarray(
         [
             regime.realized_at_death_share_by_class(

@@ -34,7 +34,6 @@ DEFAULT_REALIZATION_FILE = Path("config/calibrations/kg/realization.yaml")
 GAINS_MODEL_SOURCE_FOLDER = "src/taxmodel/behavior/kg/"
 
 # Keys inside a behavior-leg configuration's kg_dynamics section.
-KG_DYNAMICS_SECTION = "kg_dynamics"
 TARGETS_KEY = "targets"
 REALIZATION_KEY = "realization"
 
@@ -141,9 +140,7 @@ class RealizationCalibration:
         return (self.elasticity, self.timeable_share)
 
 
-def file_named_by_behavior(
-    behavior: BehaviorLeg, key: str, default: Path
-) -> Path:
+def file_named_by_behavior(behavior: BehaviorLeg, key: str, default: Path) -> Path:
     """Return the path named under `kg_dynamics` in a behavior leg, or `default`.
 
     When the leg disables capital-gains dynamics (`kg_dynamics` is empty),

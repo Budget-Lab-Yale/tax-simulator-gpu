@@ -2,8 +2,9 @@
 
 The corporate income adjustment and the wealth channel both read the same
 record dictionary. Both need a column for the record count and shape, a
-column read as zero when the frame does not carry it, the list of
-pass-through business income columns, and net pass-through income.
+column read as zero when the frame does not carry it, and the list of
+pass-through business income columns; the wealth channel also reads net
+pass-through income.
 """
 
 from __future__ import annotations

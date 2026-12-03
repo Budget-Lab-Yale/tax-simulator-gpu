@@ -202,15 +202,6 @@ def _code_sentences(
     ]
 
 
-def uses_the_gains_machinery(behavior: BehaviorLeg) -> bool:
-    """Return whether a resolved behavior leg enables the capital-gains model.
-
-    A leg with ``kg_dynamics: none`` has an empty ``kg_dynamics`` mapping and
-    skips its calibration check.
-    """
-    return behavior.runs_the_gains_model
-
-
 # Printed above the findings when a run stops on a stale calibration.
 GAINS_STALENESS_EXPLANATION = (
     "STALE CAPITAL-GAINS CALIBRATION\n\n"
@@ -238,7 +229,7 @@ def check_for_run(
     checked.
     """
     found = StalenessReport(explanation=GAINS_STALENESS_EXPLANATION)
-    if not uses_the_gains_machinery(behavior):
+    if not behavior.runs_the_gains_model:
         return found
 
     realization_path = files.file_named_by_behavior(

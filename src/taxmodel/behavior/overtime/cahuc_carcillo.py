@@ -112,7 +112,7 @@ def _phase_in_factor(params: Mapping[str, Any], year: Array) -> Array:
 def _year_response_factors(
     records: Records, params: Mapping[str, Any]
 ) -> tuple[Array, Array]:
-    """Whether the overtime deduction applies this year and its phase-in share."""
+    """Whether the overtime deduction applies this year and its phase-in factor."""
     year = run_fact(records, params, "year", "overtime")
     exemption_applies = provision_applies(
         records, params, OVERTIME_DEDUCTION_LIMIT, "overtime"

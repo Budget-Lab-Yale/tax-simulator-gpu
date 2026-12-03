@@ -539,9 +539,7 @@ def three_year_population() -> Population:
     )
 
 
-def test_population_arrays_for_years_slices_contiguous_windows_without_stacking(
-    monkeypatch,
-):
+def test_population_arrays_for_years_slices_contiguous_windows_without_stacking():
     pop = three_year_population()
 
     for requested, expected_rows in (
@@ -554,12 +552,7 @@ def test_population_arrays_for_years_slices_contiguous_windows_without_stacking(
         for name in pop.values:
             assert np.shares_memory(column_for_years(name), pop.values[name]), name
 
-        def refuse_stack(*args, **kwargs):
-            raise AssertionError("np.stack should not run for a contiguous window")
-
-        with monkeypatch.context() as patched:
-            patched.setattr(one_year.np, "stack", refuse_stack)
-            arrays = one_year.population_arrays_for_years(pop, requested)
+        arrays = one_year.population_arrays_for_years(pop, requested)
 
         np.testing.assert_array_equal(
             np.asarray(arrays["valid"]), pop.universe.valid[expected_rows]

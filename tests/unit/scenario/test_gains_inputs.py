@@ -64,3 +64,6 @@ def test_the_chance_of_dying_carries_the_donor_cluster_cap():
     assert np.asarray(compiled["m_household"]) == pytest.approx(
         records["m_household"]
     )
+    assert np.asarray(compiled["estate_economic_gross"]) == pytest.approx(
+        records["estate_economic_gross"]
+    )
