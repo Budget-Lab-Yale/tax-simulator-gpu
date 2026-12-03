@@ -35,6 +35,12 @@ from taxmodel.behavior.kg.applier import DEEMED_ASSET_CLASSES
 from taxmodel.behavior.kg.inputs import Calibration
 from taxmodel.behavior.kg.prepass import DEFAULT_SETTINGS_FILE
 from taxmodel.behavior.kg.stock_inputs import KG_N_AGES
+from taxmodel.calibration.files import (
+    DEFAULT_REALIZATION_FILE,
+)
+from taxmodel.calibration.files import (
+    REALIZATION_KEY as REALIZATION_PIECE,
+)
 from taxmodel.law.compile import FILING_STATUSES
 
 Array = jnp.ndarray
@@ -154,11 +160,6 @@ _APPRECIATION_SETTING = "appreciation"
 # (config/calibrations/kg/realization.yaml).
 _ELASTICITY_SETTING = "eta"
 _TIMEABLE_SHARE_SETTING = "timeable_share"
-
-# The piece of the kg_dynamics section that binds the fitted values, and the
-# file bound when a leg does not name one.
-REALIZATION_PIECE = "realization"
-DEFAULT_REALIZATION_FILE = Path("config/calibrations/kg/realization.yaml")
 
 
 def _setting(body: Mapping[str, Any], name: str, where: Path) -> Any:

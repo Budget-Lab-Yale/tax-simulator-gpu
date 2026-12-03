@@ -109,12 +109,26 @@ def _phase_in_factor(params: Mapping[str, Any], year: Array) -> Array:
     return jnp.where(phases_in, jnp.minimum(1.0, arrived), 1.0)
 
 
+def _year_response_factors(
+    records: Records, params: Mapping[str, Any]
+) -> tuple[Array, Array]:
+    """Whether the overtime deduction applies this year and its phase-in share."""
+    year = run_fact(records, params, "year", "overtime")
+    exemption_applies = provision_applies(
+        records, params, OVERTIME_DEDUCTION_LIMIT, "overtime"
+    )
+    return exemption_applies, _phase_in_factor(params, year)
+
+
 def _earner_changes(
     records: Records,
     prices_reform: Prices,
     prices_baseline: Prices,
     params: Mapping[str, Any],
     earner: int,
+    *,
+    exemption_applies: Array,
+    phase_in: Array,
 ) -> tuple[Array, Array, Array]:
     """One earner's new overtime, new base wages, and unfunded dollars.
 
@@ -128,17 +142,13 @@ def _earner_changes(
         prices_baseline[f"mtr_ot{earner}"]
     )
 
-    year = run_fact(records, params, "year", "overtime")
-    exemption_applies = provision_applies(
-        records, params, OVERTIME_DEDUCTION_LIMIT, "overtime"
-    )
     # Only earners who already have overtime respond; nobody starts getting
     # overtime because of the tax change.
     responds = exemption_applies & (overtime > 0)
 
     percent_change = jnp.where(
         responds,
-        params["elasticity_intensive"] * rate_change * _phase_in_factor(params, year),
+        params["elasticity_intensive"] * rate_change * phase_in,
         0.0,
     )
     new_overtime = overtime * (1.0 + percent_change)
@@ -173,10 +183,17 @@ def overtime_cahuc_carcillo(
     A reform that does not move `mtr_ot1` or `mtr_ot2` returns overtime and
     base wages unchanged.
     """
+    exemption_applies, phase_in = _year_response_factors(records, params)
     changed: dict[str, Array] = {}
     for earner in (1, 2):
         new_overtime, new_base_wages, _unfunded = _earner_changes(
-            records, prices_reform, prices_baseline, params, earner
+            records,
+            prices_reform,
+            prices_baseline,
+            params,
+            earner,
+            exemption_applies=exemption_applies,
+            phase_in=phase_in,
         )
         changed[f"ot{earner}"] = new_overtime
         changed[f"wages_base{earner}"] = new_base_wages
@@ -196,10 +213,17 @@ def unfunded_overtime_dollars(
     all of their base pay, in which case base pay stops at zero and the rest of
     the new overtime is an increase in total pay.
     """
+    exemption_applies, phase_in = _year_response_factors(records, params)
     total = None
     for earner in (1, 2):
         _new_overtime, _new_base_wages, unfunded = _earner_changes(
-            records, prices_reform, prices_baseline, params, earner
+            records,
+            prices_reform,
+            prices_baseline,
+            params,
+            earner,
+            exemption_applies=exemption_applies,
+            phase_in=phase_in,
         )
         total = unfunded if total is None else total + unfunded
     return total

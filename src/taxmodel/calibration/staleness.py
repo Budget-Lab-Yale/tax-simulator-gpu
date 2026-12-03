@@ -23,10 +23,12 @@ are recorded in the run manifest instead.
 
 from __future__ import annotations
 
+import functools
 import math
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..config.staleness import StalenessReport
 from . import files
@@ -38,6 +40,9 @@ from .files import (
     read_realization_file,
 )
 from .targets import KgDynamicsTargets, TargetsError
+
+if TYPE_CHECKING:
+    from taxmodel.behavior.config import BehaviorLeg
 
 # Tolerance for comparing two target values after a YAML round trip.
 SAME_NUMBER = 1e-12
@@ -111,6 +116,37 @@ def _vintage_sentences(
     return sentences
 
 
+@functools.cache
+def _git_diff_names(
+    commit: str,
+    repo_root: str,
+    source_folder: str,
+) -> tuple[int | None, str, str]:
+    """Run ``git diff --name-only`` once per commit, repository, and folder.
+
+    Returns ``(returncode, stdout, stderr)``. When git cannot be invoked,
+    ``returncode`` is ``None`` and ``stderr`` holds the OS error message.
+    """
+    try:
+        finished = subprocess.run(
+            [
+                "git",
+                "diff",
+                "--name-only",
+                f"{commit}..HEAD",
+                "--",
+                source_folder,
+            ],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as problem:
+        return (None, "", str(problem))
+    return (finished.returncode, finished.stdout, finished.stderr)
+
+
 def _code_sentences(
     derivation: DerivationRecord,
     repo_root: Path,
@@ -128,32 +164,20 @@ def _code_sentences(
         ]
 
     commit = str(commit).strip()
-    try:
-        finished = subprocess.run(
-            [
-                "git",
-                "diff",
-                "--name-only",
-                f"{commit}..HEAD",
-                "--",
-                source_folder,
-            ],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError as problem:
+    returncode, stdout, stderr = _git_diff_names(
+        commit, str(repo_root), str(source_folder)
+    )
+    if returncode is None:
         return [
             (
                 "The gains model's code could not be compared against the commit "
                 f"it was calibrated at ({commit[:12]}): git would not run "
-                f"({problem})."
+                f"({stderr})."
             )
         ]
 
-    if finished.returncode != 0:
-        detail = finished.stderr.strip().splitlines()
+    if returncode != 0:
+        detail = stderr.strip().splitlines()
         reason = detail[0] if detail else "git gave no reason"
         return [
             (
@@ -163,7 +187,7 @@ def _code_sentences(
             )
         ]
 
-    changed = [line.strip() for line in finished.stdout.splitlines() if line.strip()]
+    changed = [line.strip() for line in stdout.splitlines() if line.strip()]
     if not changed:
         return []
 
@@ -178,18 +202,13 @@ def _code_sentences(
     ]
 
 
-def uses_the_gains_machinery(behavior: Mapping[str, object]) -> bool:
+def uses_the_gains_machinery(behavior: BehaviorLeg) -> bool:
     """Return whether a resolved behavior leg enables the capital-gains model.
 
-    A leg with ``kg_dynamics: none`` disables the gains model and skips its
-    calibration check.
+    A leg with ``kg_dynamics: none`` has an empty ``kg_dynamics`` mapping and
+    skips its calibration check.
     """
-    section = behavior.get(files.KG_DYNAMICS_SECTION)
-    if section is None:
-        return False
-    if isinstance(section, str):
-        return section.strip().lower() not in {"none", ""}
-    return bool(section)
+    return behavior.runs_the_gains_model
 
 
 # Printed above the findings when a run stops on a stale calibration.
@@ -206,7 +225,7 @@ GAINS_STALENESS_EXPLANATION = (
 
 
 def check_for_run(
-    behavior: Mapping[str, object],
+    behavior: BehaviorLeg,
     data_vintages: Mapping[str, str],
     *,
     repo_root: Path | str | None = None,
@@ -225,7 +244,9 @@ def check_for_run(
     realization_path = files.file_named_by_behavior(
         behavior, files.REALIZATION_KEY, files.DEFAULT_REALIZATION_FILE
     )
-    targets_path = target_definitions.targets_path_from_behavior(behavior)
+    targets_path = files.file_named_by_behavior(
+        behavior, files.TARGETS_KEY, files.DEFAULT_TARGETS_FILE
+    )
 
     try:
         calibration = read_realization_file(realization_path)

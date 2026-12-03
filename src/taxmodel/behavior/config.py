@@ -49,6 +49,8 @@ from typing import Any
 
 import yaml
 
+from taxmodel.calibration.files import KG_DYNAMICS_SECTION
+
 from . import loader
 
 # The reserved word for a scenario with no behavioral response: the gains
@@ -61,7 +63,6 @@ DEFAULT_LAYER = "default"
 
 # The two sections a behavior.yaml carries. An alternative replaces either one
 # whole, or leaves it out and inherits the default layer's.
-KG_DYNAMICS_SECTION = "kg_dynamics"
 MARGINS_SECTION = "margins"
 SECTIONS = (KG_DYNAMICS_SECTION, MARGINS_SECTION)
 

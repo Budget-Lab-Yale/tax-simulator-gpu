@@ -15,7 +15,6 @@ from taxmodel.years.corporate.paths import CORPORATE_ZERO_TOLERANCE
 from taxmodel.years.record_columns import (
     PASS_THROUGH_FLOW_COLUMNS,
     first_array,
-    net_pass_through_income,
     sum_columns,
 )
 
@@ -243,18 +242,6 @@ def apply_corporate_adjustment(
     flow_factor = jnp.asarray(flow_factor)
     corporate_gain_share = jnp.asarray(corporate_gain_share)
 
-    pass_through_income = net_pass_through_income(records, template)
-    outside_income_change = (
-        (dividend_factor - 1.0) * sum_columns(records, _DIVIDEND_COLUMNS, template)
-        + (interest_factor - 1.0) * sum_columns(records, _INTEREST_COLUMNS, template)
-        + (rent_factor - 1.0)
-        * (
-            bs.column(records, "rent", template)
-            - bs.column(records, "rent_loss", template)
-        )
-        + (pass_through_factor - 1.0) * pass_through_income
-    )
-
     gross_assets_before = sum_columns(records, ESTATE_ASSET_COLS, template)
     markdown_amount = jnp.zeros_like(template, dtype=jnp.float64)
     for name, exposure in asset_exposure.items():
@@ -314,7 +301,6 @@ def apply_corporate_adjustment(
     debts = sum_columns(records, ESTATE_DEBT_COLS, template)
     out["net_worth_before_corporate_markdown"] = jnp.asarray(records["net_worth"])
     out["net_worth"] = assets_after - debts
-    out["corp_dY_exog"] = outside_income_change
     out[RETIREMENT_CHANGE_COLUMN] = _change_in_columns(
         records, out, _RETIREMENT_DISTRIBUTION_COLUMNS, template
     )
@@ -335,9 +321,16 @@ def apply_corporate_adjustment(
     )
     for piece, columns in CORPORATE_CHANGE_PIECES.items():
         out[piece] = sum(
-            sign * _change_in_columns(records, out, (name,), template)
-            for name, sign in columns
+            (
+                sign * _change_in_columns(records, out, (name,), template)
+                for name, sign in columns
+            ),
+            jnp.zeros_like(template, dtype=jnp.float64),
         )
+    out["corp_dY_exog"] = sum(
+        (out[piece] for piece in FLOW_CHANGE_PIECES),
+        jnp.zeros_like(template, dtype=jnp.float64),
+    )
     out["corp_markdown"] = jnp.where(
         gross_assets_before > CORPORATE_ZERO_TOLERANCE,
         markdown_amount

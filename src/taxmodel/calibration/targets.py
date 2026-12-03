@@ -162,16 +162,3 @@ def read_targets(path: Path | str) -> KgDynamicsTargets:
     body = yaml.safe_load(path.read_text()) or {}
     return targets_from_mapping(body, where=str(path))
 
-
-def targets_path_from_behavior(behavior: dict[str, Any]) -> Path:
-    """The targets file a resolved behavior leg points at.
-
-    A behavior leg either switches the gains machinery off
-    (``kg_dynamics: none``) or names the files it binds. When the leg names no
-    targets file, the shared default applies.
-    """
-
-    return files.file_named_by_behavior(
-        behavior, files.TARGETS_KEY, files.DEFAULT_TARGETS_FILE
-    )
-

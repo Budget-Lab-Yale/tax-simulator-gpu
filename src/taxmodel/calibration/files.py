@@ -17,9 +17,12 @@ import datetime as dt
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
+
+if TYPE_CHECKING:
+    from taxmodel.behavior.config import BehaviorLeg
 
 # Default paths for the human-edited targets file and the command-written
 # realization calibration file.
@@ -139,18 +142,16 @@ class RealizationCalibration:
 
 
 def file_named_by_behavior(
-    behavior: Mapping[str, object], key: str, default: Path
+    behavior: BehaviorLeg, key: str, default: Path
 ) -> Path:
     """Return the path named under `kg_dynamics` in a behavior leg, or `default`.
 
-    When the leg disables capital-gains dynamics (`kg_dynamics: none`), there
-    is no mapping to read from and `default` is returned.
+    When the leg disables capital-gains dynamics (`kg_dynamics` is empty),
+    `default` is returned.
     """
-    section = behavior.get(KG_DYNAMICS_SECTION)
-    if isinstance(section, dict):
-        named = section.get(key)
-        if named:
-            return Path(str(named))
+    named = behavior.kg_dynamics.get(key)
+    if named:
+        return Path(str(named))
     return default
 
 

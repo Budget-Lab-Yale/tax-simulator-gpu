@@ -32,6 +32,7 @@ from taxmodel.behavior.kg.applier import (
 from taxmodel.behavior.overtime import cahuc_carcillo as overtime_cahuc_carcillo
 from taxmodel.behavior.tips import fringe_low as tips_fringe_low
 from taxmodel.behavior.wealth import avoidance as wealth_avoidance
+from taxmodel.calibration.files import KG_DYNAMICS_SECTION
 
 __all__ = [
     "FAMILY_ORDER",
@@ -158,7 +159,7 @@ RESPONSE_STEPS_BY_FAMILY: dict[str, BehaviorStep] = {
 RESPONSE_FAMILIES: tuple[str, ...] = tuple(step.family for step in RESPONSE_STEPS)
 
 # Every behavioral family in execution order, including the capital-gains slot.
-FAMILY_ORDER: tuple[str, ...] = ("kg_dynamics", *RESPONSE_FAMILIES)
+FAMILY_ORDER: tuple[str, ...] = (KG_DYNAMICS_SECTION, *RESPONSE_FAMILIES)
 
 
 def response_step(family: str) -> BehaviorStep:

@@ -144,10 +144,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{target_definitions.TOP_RATE_DIVISOR:g} top-rate divisor."
     )
 
-    # Start Newton's method at the currently saved calibration values.
-    starting_values = read_fitted_calibration()
+    # Start Newton's method at the target realization file if it already exists,
+    # otherwise fall back to the default calibration file.
+    starting_file = (
+        args.realization_file
+        if args.realization_file.is_file()
+        else files.DEFAULT_REALIZATION_FILE
+    )
+    starting_values = read_fitted_calibration(starting_file)
     print(
-        f"Starting the solve at the values in {files.DEFAULT_REALIZATION_FILE}: "
+        f"Starting the solve at the values in {starting_file}: "
         f"realization elasticity {starting_values.elasticity:.6g} and timeable share "
         f"{starting_values.timeable_share:.6g}."
     )

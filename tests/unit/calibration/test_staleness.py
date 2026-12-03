@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from taxmodel.behavior.config import BehaviorLeg
 from taxmodel.calibration import files, staleness
 from taxmodel.config.errors import StaleCalibrationError
 
@@ -72,20 +73,19 @@ def behavior_leg(
         ),
         derivation=record,
     )
-    return {
-        files.KG_DYNAMICS_SECTION: {
+    return BehaviorLeg(
+        name="test",
+        kg_dynamics={
             files.TARGETS_KEY: str(targets_path),
             files.REALIZATION_KEY: str(realization_path),
-        }
-    }
+        },
+    )
 
 
 def test_the_fitted_numbers_carry_the_vintages_they_were_fitted_under(tmp_path):
     behavior = behavior_leg(tmp_path, derivation(current_commit()))
 
-    loaded = files.read_realization_file(
-        behavior[files.KG_DYNAMICS_SECTION][files.REALIZATION_KEY]
-    )
+    loaded = files.read_realization_file(behavior.kg_dynamics[files.REALIZATION_KEY])
 
     assert [entry.name for entry in loaded.entries] == ["eta", "timeable_share"]
     for entry in loaded.entries:
@@ -220,17 +220,21 @@ def test_all_three_kinds_of_drift_are_reported_together(tmp_path):
 
 def test_a_run_with_the_gains_machinery_off_is_never_checked():
     """A run that does not use the gains model is not checked against its calibration."""
-    assert staleness.check_for_run({"kg_dynamics": "none"}, VINTAGES).clean
-    assert staleness.check_for_run({"modules": []}, VINTAGES).clean
+    assert staleness.check_for_run(BehaviorLeg(name="none"), VINTAGES).clean
+    assert staleness.check_for_run(
+        BehaviorLeg(name="margins_only", margins={"charity": {"elasticity": -0.5}}),
+        VINTAGES,
+    ).clean
 
 
 def test_a_run_that_cannot_find_its_calibrated_numbers_stops(tmp_path):
-    behavior = {
-        "kg_dynamics": {
-            "targets": str(files.DEFAULT_TARGETS_FILE),
-            "realization": str(tmp_path / "not_there.yaml"),
-        }
-    }
+    behavior = BehaviorLeg(
+        name="test",
+        kg_dynamics={
+            files.TARGETS_KEY: str(files.DEFAULT_TARGETS_FILE),
+            files.REALIZATION_KEY: str(tmp_path / "not_there.yaml"),
+        },
+    )
 
     said = staleness.check_for_run(behavior, VINTAGES, repo_root=REPO_ROOT)
 
@@ -249,12 +253,13 @@ def test_a_run_reads_the_targets_and_realization_file_its_behavior_leg_names(tmp
         data_vintages=VINTAGES,
         derivation=derivation(current_commit()),
     )
-    behavior = {
-        "kg_dynamics": {
-            "targets": str(files.DEFAULT_TARGETS_FILE),
-            "realization": str(realization_path),
-        }
-    }
+    behavior = BehaviorLeg(
+        name="test",
+        kg_dynamics={
+            files.TARGETS_KEY: str(files.DEFAULT_TARGETS_FILE),
+            files.REALIZATION_KEY: str(realization_path),
+        },
+    )
 
     # The default targets file declares -0.6 and +1.2, matching the derivation
     # record at HEAD and VINTAGES, so the report is clean.
@@ -284,12 +289,13 @@ def test_a_changed_target_stops_the_run_and_names_the_fix(tmp_path):
         "  value: 1.2\n"
         "  source: a judgment, for the test\n"
     )
-    behavior = {
-        "kg_dynamics": {
-            "targets": str(targets_path),
-            "realization": str(realization_path),
-        }
-    }
+    behavior = BehaviorLeg(
+        name="test",
+        kg_dynamics={
+            files.TARGETS_KEY: str(targets_path),
+            files.REALIZATION_KEY: str(realization_path),
+        },
+    )
 
     found = staleness.check_for_run(behavior, VINTAGES, repo_root=REPO_ROOT)
 
@@ -309,12 +315,13 @@ def test_a_changed_data_vintage_stops_the_run(tmp_path):
         data_vintages=VINTAGES,
         derivation=derivation(current_commit()),
     )
-    behavior = {
-        "kg_dynamics": {
-            "targets": str(files.DEFAULT_TARGETS_FILE),
-            "realization": str(realization_path),
-        }
-    }
+    behavior = BehaviorLeg(
+        name="test",
+        kg_dynamics={
+            files.TARGETS_KEY: str(files.DEFAULT_TARGETS_FILE),
+            files.REALIZATION_KEY: str(realization_path),
+        },
+    )
     moved = {name: "9999999999" for name in VINTAGES}
 
     found = staleness.check_for_run(behavior, moved, repo_root=REPO_ROOT)
@@ -333,14 +340,36 @@ def test_changed_gains_model_code_only_warns(tmp_path):
         data_vintages=VINTAGES,
         derivation=derivation("HEAD~1"),
     )
-    behavior = {
-        "kg_dynamics": {
-            "targets": str(files.DEFAULT_TARGETS_FILE),
-            "realization": str(realization_path),
-        }
-    }
+    behavior = BehaviorLeg(
+        name="test",
+        kg_dynamics={
+            files.TARGETS_KEY: str(files.DEFAULT_TARGETS_FILE),
+            files.REALIZATION_KEY: str(realization_path),
+        },
+    )
 
     found = staleness.check_for_run(behavior, VINTAGES, repo_root=REPO_ROOT)
 
     assert found.stops == []
     found.raise_if_stopping()
+
+
+def test_git_diff_is_memoized_across_scenarios(tmp_path, monkeypatch):
+    """Multi-scenario sweeps run git diff once per unique derivation commit."""
+    behavior = behavior_leg(tmp_path, derivation(current_commit()))
+    calls = 0
+    real_run = subprocess.run
+
+    def counting_run(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_run(*args, **kwargs)
+
+    staleness._git_diff_names.cache_clear()
+    monkeypatch.setattr(staleness.subprocess, "run", counting_run)
+    try:
+        for _ in range(3):
+            assert staleness.check_for_run(behavior, VINTAGES, repo_root=REPO_ROOT).clean
+        assert calls == 1
+    finally:
+        staleness._git_diff_names.cache_clear()

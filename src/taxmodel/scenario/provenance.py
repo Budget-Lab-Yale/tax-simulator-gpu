@@ -228,7 +228,7 @@ def resolve_scenario_provenance(
     # without reading any file.
     behavior_modules = read_behavior_leg(config_root, behavior)
     gains_staleness = check_gains_calibration(
-        {"kg_dynamics": dict(behavior_modules.kg_dynamics)},
+        behavior_modules,
         vintages,
         repo_root=Path.cwd(),
     )

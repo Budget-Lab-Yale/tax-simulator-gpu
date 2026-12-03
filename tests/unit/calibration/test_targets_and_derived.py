@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 import yaml
 
+from taxmodel.behavior.config import BehaviorLeg
 from taxmodel.behavior.gains import settings as gains_settings
 from taxmodel.calibration import cli, files, targets
 
@@ -52,14 +53,23 @@ def test_a_target_the_gains_model_does_not_have_is_refused():
 
 def test_a_behavior_leg_can_point_at_its_own_beliefs():
     """A scenario may declare different targets and calibrate to them."""
-    own = targets.targets_path_from_behavior(
-        {files.KG_DYNAMICS_SECTION: {files.TARGETS_KEY: "config/elsewhere.yaml"}}
+    own = files.file_named_by_behavior(
+        BehaviorLeg(
+            name="custom",
+            kg_dynamics={files.TARGETS_KEY: "config/elsewhere.yaml"},
+        ),
+        files.TARGETS_KEY,
+        files.DEFAULT_TARGETS_FILE,
     )
     assert str(own) == "config/elsewhere.yaml"
 
     # A leg that disables the gains machinery falls back to the default targets file.
     assert (
-        targets.targets_path_from_behavior({files.KG_DYNAMICS_SECTION: "none"})
+        files.file_named_by_behavior(
+            BehaviorLeg(name="none"),
+            files.TARGETS_KEY,
+            files.DEFAULT_TARGETS_FILE,
+        )
         == files.DEFAULT_TARGETS_FILE
     )
 
@@ -187,3 +197,36 @@ def test_cli_writes_only_realization_file():
     assert args.realization_file == files.DEFAULT_REALIZATION_FILE
     assert not hasattr(args, "output")
     assert cli.main(["--dry-run"]) == 0
+
+
+def test_cli_starts_from_existing_realization_file_or_falls_back_to_default(
+    tmp_path, capsys
+):
+    existing = tmp_path / "custom_realization.yaml"
+    files.write_realization_file(
+        existing,
+        elasticity=3.25,
+        timeable_share=0.42,
+        data_vintages=VINTAGES,
+        derivation=a_derivation(),
+    )
+
+    assert cli.main(["--dry-run", "--realization-file", str(existing)]) == 0
+    from_existing = capsys.readouterr().out
+    assert f"Starting the solve at the values in {existing}:" in from_existing
+    assert "realization elasticity 3.25 and timeable share 0.42." in from_existing
+
+    missing = tmp_path / "not_yet_written.yaml"
+    default_calibration = gains_settings.read_fitted_calibration(
+        files.DEFAULT_REALIZATION_FILE
+    )
+    assert cli.main(["--dry-run", "--realization-file", str(missing)]) == 0
+    from_default = capsys.readouterr().out
+    assert (
+        f"Starting the solve at the values in {files.DEFAULT_REALIZATION_FILE}:"
+        in from_default
+    )
+    assert (
+        f"realization elasticity {default_calibration.elasticity:.6g} "
+        f"and timeable share {default_calibration.timeable_share:.6g}."
+    ) in from_default
