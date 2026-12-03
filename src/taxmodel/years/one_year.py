@@ -16,14 +16,14 @@ inputs for it. `reporting/assemble.py` turns a finished run into tables.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
 import jax.numpy as jnp
 import numpy as np
 
 from taxmodel.frame import prepare, steps_jax
-from taxmodel.frame.population import PopulationSource
+from taxmodel.frame.population import Population, PopulationSource
 from taxmodel.reporting import detail as detail_output
 from taxmodel.reporting import device_sums, heir_inputs
 from taxmodel.reporting.device_sums import ReportColumns
@@ -125,28 +125,48 @@ def stack_wealth_profiles(
     )
 
 
+def _host_population_window(
+    population: PopulationSource, years: tuple[int, ...]
+) -> tuple[np.ndarray, Callable[[str], np.ndarray]]:
+    """The host validity mask and per-column reader for the requested years.
+
+    An in-memory `Population` holds every year contiguously along axis 0, so a
+    contiguous year window is sliced directly without copying. A non-contiguous
+    request or a `PopulationFromDisk` reads one year at a time and stacks them.
+    """
+    if isinstance(population, Population) and years:
+        first = population.universe.year_index(years[0])
+        stop = first + len(years)
+        if stop <= len(population.years) and population.years[first:stop] == years:
+            window = slice(first, stop)
+            return (
+                population.universe.valid[window],
+                lambda name: population.values[name][window],
+            )
+    year_slices = [population.year(year) for year in years]
+    return (
+        np.stack([one.valid for one in year_slices]),
+        lambda name: np.stack([one.values[name] for one in year_slices]),
+    )
+
+
 def population_arrays_for_years(
     population: PopulationSource, years: Sequence[int]
 ) -> dict[str, Array]:
     """The population block for the requested years, as device arrays.
 
     Every scenario reads the same block, so a batch of scenarios loads it once.
-    The population is asked for one year at a time and the years are stacked
-    here, so a run whose population is read from disk holds one year's columns
-    at a time.
+    An in-memory `Population` slices a contiguous year window directly without
+    stacking on the host; `PopulationFromDisk` and non-contiguous requests read
+    one year at a time and stack them.
 
     Whole-number columns are copied to the accelerator in their 16-bit storage
     form and widened to float64 there. The widening is exact.
     """
     years = tuple(int(year) for year in years)
-    year_slices = [population.year(year) for year in years]
-    valid = np.stack([one.valid for one in year_slices])
+    valid, column_for_years = _host_population_window(population, years)
     n_years = len(years)
     n_slots = population.universe.n_slots
-
-    def stacked(name: str) -> np.ndarray:
-        """One value column for every requested year, in its stored type."""
-        return np.stack([one.values[name] for one in year_slices])
 
     arrays: dict[str, Array] = {}
     for name in population.field_names:
@@ -159,7 +179,7 @@ def population_arrays_for_years(
         elif name in population.draws:
             value = np.where(valid, population.draws[name][None, :], 0.0)
         elif prepare.is_narrow_whole_number_column(name):
-            narrow = jnp.asarray(stacked(name))
+            narrow = jnp.asarray(column_for_years(name))
             arrays[name] = jnp.where(
                 narrow == prepare.MISSING_WHOLE_NUMBER,
                 jnp.nan,
@@ -167,13 +187,13 @@ def population_arrays_for_years(
             )
             continue
         else:
-            value = stacked(name)
+            value = column_for_years(name)
         arrays[name] = jnp.asarray(value)
     arrays["valid"] = jnp.asarray(valid)
     # Law parameters are read by filing-status code inside the compiled
     # program, so a code outside 1 through 4 would read the wrong row of every
     # law table. Checked once here, on the host.
-    law_for_calculators.check_filing_status_codes(stacked("filing_status"))
+    law_for_calculators.check_filing_status_codes(column_for_years("filing_status"))
     return arrays
 
 
@@ -428,8 +448,8 @@ def one_year_step(
 
 def heir_arrays(
     structure: heir_inputs.HeirStructure | None, years: Sequence[int]
-) -> dict[str, Array]:
-    """The heir structure for the run's years, as device arrays.
+) -> dict[str, np.ndarray]:
+    """The heir structure for the run's years, as host NumPy float64 arrays.
 
     Bequests are measured before tax, so the heir structure does not vary by
     scenario and every scenario reads the same block. An empty result means
@@ -441,10 +461,10 @@ def heir_arrays(
     wanted = tuple(int(year) for year in years)
     rows = [structure.years.index(year) for year in wanted]
     return {
-        "probability_of_inheriting": jnp.asarray(
-            structure.probability_of_inheriting[rows]
+        "probability_of_inheriting": np.asarray(
+            structure.probability_of_inheriting[rows], dtype=np.float64
         ),
-        "inheritance": jnp.asarray(structure.inheritance[rows]),
+        "inheritance": np.asarray(structure.inheritance[rows], dtype=np.float64),
     }
 
 

@@ -288,3 +288,47 @@ def test_the_bridge_carries_the_per_asset_cost_basis_through_unchanged(converted
     # at zero, so every year's frame has the same shape.
     household_11 = frame[frame["id"] == 11].iloc[0]
     assert household_11["basis.equities"] == 0.0
+
+
+def test_bridge_read_handles_missing_weight_unsorted_years_and_draw_checks(
+    converted,
+):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    # Reversing the requested year order produces the exact same block.
+    forward = population.population_from_bridge(converted, [2026, 2027])
+    reversed_years = population.population_from_bridge(converted, [2027, 2026])
+    assert population_checks.population_differences(forward, reversed_years) == []
+
+    # A present record with a missing weight receives zero weight under both
+    # bridge readers.
+    path_2026 = prepare.bridge_year_path(converted, 2026)
+    table_2026 = pq.read_table(path_2026)
+    weights = table_2026["weight"].to_numpy(zero_copy_only=False).copy()
+    weights[0] = np.nan
+    weight_index = table_2026.schema.get_field_index("weight")
+    pq.write_table(
+        table_2026.set_column(weight_index, "weight", pa.array(weights)),
+        path_2026,
+    )
+    block = population.population_from_bridge(converted, [2026, 2027])
+    from_disk = population.population_from_bridge_by_year(converted, [2026, 2027])
+    assert block.year(2026).values["weight"].tobytes() == (
+        from_disk.year(2026).values["weight"].tobytes()
+    )
+    assert block.year(2026).values["weight"][0] == 0.0
+
+    # Corrupting one record's draw in the second year stops the bridge read.
+    path_2027 = prepare.bridge_year_path(converted, 2027)
+    table_2027 = pq.read_table(path_2027)
+    draw_name = prepare.DRAW_COLUMNS[0]
+    draws = table_2027[draw_name].to_numpy(zero_copy_only=False).copy()
+    draws[0] = (draws[0] + 0.5) % 1.0
+    draw_index = table_2027.schema.get_field_index(draw_name)
+    pq.write_table(
+        table_2027.set_column(draw_index, draw_name, pa.array(draws)),
+        path_2027,
+    )
+    with pytest.raises(ValueError, match="differs between years"):
+        population.population_from_bridge(converted, [2026, 2027])

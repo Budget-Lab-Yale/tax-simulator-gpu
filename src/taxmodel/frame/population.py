@@ -27,13 +27,12 @@ which puts a narrow column back into float64 with its missing values as NaN.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pyarrow.parquet as pq
 
 from taxmodel.frame import prepare
 
@@ -128,20 +127,78 @@ def _slots_for_year(
 ) -> np.ndarray:
     """The slot each of this year's records occupies, checked against the universe."""
     ids = np.asarray(arrays["id"], dtype=np.int64)
-    unknown = int(np.isin(ids, universe.ids, invert=True).sum())
+    slots = np.searchsorted(universe.ids, ids)
+    out_of_range = slots >= universe.n_slots
+    if universe.n_slots == 0:
+        unknown = len(ids)
+    else:
+        slots_clipped = np.where(out_of_range, 0, slots)
+        unknown = int((out_of_range | (universe.ids[slots_clipped] != ids)).sum())
     if unknown:
         raise ValueError(
             f"{unknown} records in {year} are not members of the record universe"
         )
-    if len(np.unique(ids)) != len(ids):
+    seen = np.zeros(universe.n_slots, dtype=bool)
+    seen[slots] = True
+    if int(seen.sum()) != len(slots):
         raise ValueError(f"population arrays for {year} contain duplicate ids")
-    slots = universe.slots_of(ids)
     expected_valid = universe.valid[year_row]
-    if not np.array_equal(np.sort(slots), np.flatnonzero(expected_valid)):
+    if not np.array_equal(seen, expected_valid):
         raise ValueError(
             f"population arrays for {year} do not match that year's validity mask"
         )
     return slots
+
+
+def _empty_values(
+    shape: tuple[int, ...], value_names: Sequence[str]
+) -> dict[str, np.ndarray]:
+    """Allocate value arrays filled with the padded-slot defaults.
+
+    A slot with no record in a year receives zero for every field except
+    filing status, which receives 1 for Single because zero is not a filing
+    status.
+    """
+    return {
+        name: np.full(
+            shape,
+            FILING_SINGLE if name == "filing_status" else 0.0,
+            dtype=stored_type(name),
+        )
+        for name in value_names
+    }
+
+
+def _scatter_year_values(
+    target: Mapping[str, np.ndarray],
+    arrays: Mapping[str, np.ndarray],
+    slots: np.ndarray,
+    year: int,
+    value_names: Sequence[str],
+    year_row: int | None = None,
+) -> None:
+    """Scatter one year's value columns from file order into preallocated slots.
+
+    A present record whose weight is missing receives zero weight. Missing
+    values in all other present fields stay missing, because a missing spouse
+    age, for example, carries information.
+    """
+    for name in value_names:
+        if prepare.is_narrow_whole_number_column(name):
+            incoming = prepare.narrow_whole_numbers(name, arrays[name])
+        else:
+            incoming = np.asarray(arrays[name], dtype=np.float64)
+        if len(incoming) != len(slots):
+            raise ValueError(
+                f"population field {name} has {len(incoming)} rows in {year}, "
+                f"expected {len(slots)}"
+            )
+        if name == "weight":
+            incoming = np.nan_to_num(incoming, nan=0.0)
+        if year_row is None:
+            target[name][slots] = incoming
+        else:
+            target[name][year_row, slots] = incoming
 
 
 def _values_on_slots(
@@ -159,26 +216,8 @@ def _values_on_slots(
     Missing values in all other present fields stay missing, because a missing
     spouse age, for example, carries information.
     """
-    columns: dict[str, np.ndarray] = {}
-    for name in value_names:
-        if prepare.is_narrow_whole_number_column(name):
-            incoming = prepare.narrow_whole_numbers(name, arrays[name])
-        else:
-            incoming = np.asarray(arrays[name], dtype=np.float64)
-        if len(incoming) != len(slots):
-            raise ValueError(
-                f"population field {name} has {len(incoming)} rows in {year}, "
-                f"expected {len(slots)}"
-            )
-        if name == "weight":
-            incoming = np.nan_to_num(incoming, nan=0.0)
-        column = np.full(
-            universe.n_slots,
-            FILING_SINGLE if name == "filing_status" else 0.0,
-            dtype=stored_type(name),
-        )
-        column[slots] = incoming
-        columns[name] = column
+    columns = _empty_values((universe.n_slots,), value_names)
+    _scatter_year_values(columns, arrays, slots, year, value_names)
     return columns
 
 
@@ -226,7 +265,8 @@ class Population:
 
     `values` holds one array per ordinary field, with shape `[year, slot]`:
     float64 for a dollar amount, and a 16-bit integer for the whole-number
-    columns named in `prepare.NARROW_WHOLE_NUMBER_COLUMNS`. `draws` holds one
+    columns named in `prepare.NARROW_WHOLE_NUMBER_COLUMNS`. The `values` arrays
+    are never written to after construction. `draws` holds one
     float64 array per random field, with one value per slot. `field_names`
     preserves the source column order, and `dropped_text_columns` records source columns that no calculator reads.
     """
@@ -354,8 +394,9 @@ def population_from_arrays(
 ) -> Population:
     """Lay annual numeric arrays onto one record universe.
 
-    How a year's records are placed in slots is in `_values_on_slots`, and how
-    the random draws are gathered across years is in `_draws_on_slots`.
+    How a year's records are placed in slots is in `_empty_values` and
+    `_scatter_year_values`, and how the random draws are gathered across years
+    is in `_draws_on_slots`.
     """
     normalized = {int(year): dict(arrays) for year, arrays in year_arrays.items()}
     if set(normalized) != set(universe.years):
@@ -372,25 +413,16 @@ def population_from_arrays(
     )
     draw_names = draw_columns_among(field_names)
     value_names = value_columns_among(field_names)
-    shape = (len(universe.years), universe.n_slots)
-    values = {
-        name: np.full(
-            shape,
-            FILING_SINGLE if name == "filing_status" else 0.0,
-            dtype=stored_type(name),
-        )
-        for name in value_names
-    }
+    values = _empty_values((len(universe.years), universe.n_slots), value_names)
 
     slots_by_year: dict[int, np.ndarray] = {}
     for year_row, year in enumerate(universe.years):
         arrays = normalized[year]
         slots = _slots_for_year(arrays, universe, year_row, year)
         slots_by_year[year] = slots
-        for name, column in _values_on_slots(
-            arrays, universe, slots, year, value_names
-        ).items():
-            values[name][year_row] = column
+        _scatter_year_values(
+            values, arrays, slots, year, value_names, year_row=year_row
+        )
 
     draws = _draws_on_slots(normalized, slots_by_year, universe, draw_names)
 
@@ -498,44 +530,144 @@ def check_bridge_seed(bridge_root: str | Path, seed: int) -> None:
         )
 
 
+@dataclass(frozen=True)
+class _BridgeMetadata:
+    """What spans every year of a bridge read: schema, universe, slots, and draws."""
+
+    universe: prepare.RecordUniverse
+    field_names: tuple[str, ...]
+    draws: dict[str, np.ndarray]
+    dropped_text_columns: tuple[str, ...]
+    slots_by_year: dict[int, np.ndarray]
+
+
+def _read_bridge_metadata(
+    bridge_root: Path,
+    years: Sequence[int],
+    seed: int,
+) -> _BridgeMetadata:
+    """Read each bridge year's schema, ids, and random draws.
+
+    Two small passes over the year-files settle the field names, text columns
+    to drop, the record universe, each year's slot mapping, and each record's
+    random draws.
+    """
+    years = [int(year) for year in years]
+    check_bridge_seed(bridge_root, seed)
+    read_threads = max(1, min(YEAR_FILE_READ_THREADS, len(years)))
+
+    def read_draws(year: int) -> tuple[dict[str, np.ndarray], tuple[str, ...]]:
+        return prepare.read_bridge_year_arrays(
+            bridge_root, year, columns=["id", *draw_names]
+        )
+
+    with ThreadPoolExecutor(max_workers=read_threads) as pool:
+        columns_by_year = list(
+            pool.map(
+                lambda year: prepare.read_bridge_year_columns(bridge_root, year), years
+            )
+        )
+        # A column that is text in any year is dropped from every year, so the
+        # population holds the same numeric fields throughout.
+        dropped_text_columns = _ordered_union([text for _, text in columns_by_year])
+        numeric_by_year = {
+            year: [
+                name
+                for name in numeric
+                if name != "valid" and name not in dropped_text_columns
+            ]
+            for year, (numeric, _) in zip(years, columns_by_year)
+        }
+        field_names = field_names_from_columns(numeric_by_year)
+        draw_names = draw_columns_among(field_names)
+        ids_and_draws = [arrays for arrays, _ in pool.map(read_draws, years)]
+
+    year_ids = {
+        year: np.asarray(arrays["id"], dtype=np.int64)
+        for year, arrays in zip(years, ids_and_draws)
+    }
+    universe = prepare.build_universe(year_ids)
+    draw_arrays_by_year = dict(zip(years, ids_and_draws))
+    slots_by_year = {
+        year: _slots_for_year(
+            draw_arrays_by_year[year], universe, universe.year_index(year), year
+        )
+        for year in universe.years
+    }
+    draws = _draws_on_slots(draw_arrays_by_year, slots_by_year, universe, draw_names)
+    return _BridgeMetadata(
+        universe=universe,
+        field_names=field_names,
+        draws=draws,
+        dropped_text_columns=dropped_text_columns,
+        slots_by_year=slots_by_year,
+    )
+
+
 def population_from_bridge(
     bridge_root: str | Path,
     years: Sequence[int],
     seed: int = prepare.DEFAULT_SEED,
 ) -> Population:
     """Read bridge Parquet directly into a run's fixed population arrays."""
-    years = [int(year) for year in years]
-    check_bridge_seed(bridge_root, seed)
+    bridge_root = Path(bridge_root)
+    meta = _read_bridge_metadata(bridge_root, years, seed)
+    universe = meta.universe
+    value_names = value_columns_among(meta.field_names)
+    values = _empty_values((len(universe.years), universe.n_slots), value_names)
 
-    # The year-files are read on a small pool of threads and the results put
-    # back in run-year order.
-    read_threads = max(1, min(YEAR_FILE_READ_THREADS, len(years)))
+    if value_names:
+        # At most `read_threads` year-files are read at once; each year's
+        # arrays are scattered directly into `values` and released before
+        # another year is queued.
+        read_threads = max(1, min(YEAR_FILE_READ_THREADS, len(universe.years)))
+        read_columns = list(value_names)
+        remaining = iter(enumerate(universe.years))
+        with ThreadPoolExecutor(max_workers=read_threads) as pool:
+            in_flight: dict[
+                Future[tuple[dict[str, np.ndarray], tuple[str, ...]]], tuple[int, int]
+            ] = {}
 
-    def read_year(year: int) -> tuple[dict[str, np.ndarray], tuple[str, ...]]:
-        source_names = pq.read_schema(prepare.bridge_year_path(bridge_root, year)).names
-        # The columns no part of the model reads are left out of the Parquet
-        # read.
-        skip = set(prepare.NEVER_READ_COLUMNS)
-        selected_columns = [name for name in source_names if name not in skip]
-        return prepare.read_bridge_year_arrays(
-            bridge_root, year, columns=selected_columns
-        )
+            def submit_next() -> None:
+                item = next(remaining, None)
+                if item is not None:
+                    year_row, year = item
+                    future = pool.submit(
+                        prepare.read_bridge_year_arrays,
+                        bridge_root,
+                        year,
+                        columns=read_columns,
+                    )
+                    in_flight[future] = (year_row, year)
 
-    with ThreadPoolExecutor(max_workers=read_threads) as pool:
-        ids_by_year = list(
-            pool.map(lambda year: prepare.read_bridge_year_ids(bridge_root, year), years)
-        )
-        year_ids = dict(zip(years, ids_by_year))
-        universe = prepare.build_universe(year_ids)
-        read_years = list(pool.map(read_year, years))
+            for _ in range(read_threads):
+                submit_next()
 
-    year_arrays: dict[int, dict[str, np.ndarray]] = {}
-    dropped: list[tuple[str, ...]] = []
-    for year, (arrays, text_columns) in zip(years, read_years):
-        year_arrays[year] = arrays
-        dropped.append(text_columns)
+            while in_flight:
+                done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+                while done:
+                    future = done.pop()
+                    year_row, year = in_flight.pop(future)
+                    arrays, _ = future.result()
+                    del future
+                    _scatter_year_values(
+                        values,
+                        arrays,
+                        meta.slots_by_year[year],
+                        year,
+                        value_names,
+                        year_row=year_row,
+                    )
+                    del arrays
+                    submit_next()
 
-    return _population_dropping_text_columns(year_arrays, universe, dropped)
+    return Population(
+        universe=universe,
+        field_names=meta.field_names,
+        values=values,
+        draws=meta.draws,
+        dropped_text_columns=meta.dropped_text_columns,
+    )
 
 
 @dataclass(frozen=True)
@@ -604,56 +736,14 @@ def population_from_bridge_by_year(
     second reads each year's ids and random-draw columns, which settles the
     record universe and each record's draws.
     """
-    years = [int(year) for year in years]
     bridge_root = Path(bridge_root)
-    check_bridge_seed(bridge_root, seed)
-    read_threads = max(1, min(YEAR_FILE_READ_THREADS, len(years)))
-
-    with ThreadPoolExecutor(max_workers=read_threads) as pool:
-        columns_by_year = list(
-            pool.map(
-                lambda year: prepare.read_bridge_year_columns(bridge_root, year), years
-            )
-        )
-        # A column that is text in any year is dropped from every year, so the
-        # population holds the same numeric fields throughout.
-        dropped_text_columns = _ordered_union([text for _, text in columns_by_year])
-        numeric_by_year = {
-            year: [
-                name
-                for name in numeric
-                if name != "valid" and name not in dropped_text_columns
-            ]
-            for year, (numeric, _) in zip(years, columns_by_year)
-        }
-        field_names = field_names_from_columns(numeric_by_year)
-        draw_names = draw_columns_among(field_names)
-
-        read_draws = lambda year: prepare.read_bridge_year_arrays(
-            bridge_root, year, columns=["id", *draw_names]
-        )
-        ids_and_draws = [arrays for arrays, _ in pool.map(read_draws, years)]
-
-    year_ids = {
-        year: np.asarray(arrays["id"], dtype=np.int64)
-        for year, arrays in zip(years, ids_and_draws)
-    }
-    universe = prepare.build_universe(year_ids)
-    draw_arrays_by_year = dict(zip(years, ids_and_draws))
-    slots_by_year = {
-        year: _slots_for_year(
-            draw_arrays_by_year[year], universe, universe.year_index(year), year
-        )
-        for year in years
-    }
-    draws = _draws_on_slots(draw_arrays_by_year, slots_by_year, universe, draw_names)
-
+    meta = _read_bridge_metadata(bridge_root, years, seed)
     return PopulationFromDisk(
         bridge_root=bridge_root,
-        universe=universe,
-        field_names=field_names,
-        draws=draws,
-        dropped_text_columns=dropped_text_columns,
+        universe=meta.universe,
+        field_names=meta.field_names,
+        draws=meta.draws,
+        dropped_text_columns=meta.dropped_text_columns,
     )
 
 

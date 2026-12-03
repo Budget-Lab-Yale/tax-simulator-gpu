@@ -110,7 +110,7 @@ def narrow_whole_numbers(name: str, values: np.ndarray) -> np.ndarray:
     values = np.asarray(values)
     if values.dtype == NARROW_WHOLE_NUMBER_TYPE:
         return values
-    values = values.astype(np.float64)
+    values = values.astype(np.float64, copy=False)
     missing = np.isnan(values)
     present = values[~missing]
     if present.size:

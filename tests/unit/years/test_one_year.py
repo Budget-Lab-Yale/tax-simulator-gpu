@@ -13,7 +13,7 @@ import numpy as np
 
 from taxmodel.frame.population import Population, stored_values
 from taxmodel.frame.prepare import RecordUniverse
-from taxmodel.reporting import device_sums, distribution, mtr_table
+from taxmodel.reporting import device_sums, distribution, heir_inputs, mtr_table
 from taxmodel.taxes import marginal_rates
 from taxmodel.years import one_year, wealth_arithmetic, world_names, worlds
 from tests.unit.years import grid_differences
@@ -479,4 +479,155 @@ def test_expected_estate_tax_blends_the_two_unused_exclusion_branches():
     # so it counts as half of its three-in-a-hundred chance of dying.
     np.testing.assert_allclose(
         np.asarray(blended["est_returns"]), [0.01, 0.0, 0.5 * 0.03, 0.04]
+    )
+
+
+def three_year_population() -> Population:
+    """Three years and three records, with a draw and a missing narrow value."""
+    years = (2026, 2027, 2028)
+    ids = np.array([10, 20, 30], dtype=np.int64)
+    valid = np.array(
+        [
+            [True, True, False],
+            [True, True, True],
+            [False, True, True],
+        ],
+        dtype=bool,
+    )
+    universe = RecordUniverse(ids, years, valid)
+    values = {
+        "weight": np.array(
+            [
+                [1.0, 2.0, 0.0],
+                [3.0, 4.0, 5.0],
+                [0.0, 6.0, 7.0],
+            ],
+            dtype=np.float64,
+        ),
+        "income": np.array(
+            [
+                [100.0, 200.0, 0.0],
+                [110.0, 210.0, 310.0],
+                [0.0, 220.0, 320.0],
+            ],
+            dtype=np.float64,
+        ),
+        "filing_status": np.array(
+            [
+                [1.0, 2.0, 1.0],
+                [1.0, 2.0, 4.0],
+                [1.0, 2.0, 4.0],
+            ],
+            dtype=np.float64,
+        ),
+        "age2": np.array(
+            [
+                [np.nan, 45.0, 0.0],
+                [np.nan, 46.0, 30.0],
+                [0.0, 47.0, 31.0],
+            ],
+            dtype=np.float64,
+        ),
+    }
+    draws = {"r.bus_loss": np.array([0.1, 0.2, 0.3], dtype=np.float64)}
+    return Population(
+        universe=universe,
+        field_names=("id", "year", *values, *draws),
+        values=stored_values(values),
+        draws=draws,
+        dropped_text_columns=(),
+    )
+
+
+def test_population_arrays_for_years_slices_contiguous_windows_without_stacking(
+    monkeypatch,
+):
+    pop = three_year_population()
+
+    for requested, expected_rows in (
+        ((2026, 2027, 2028), slice(0, 3)),
+        ((2027, 2028), slice(1, 3)),
+        ((2027,), slice(1, 2)),
+    ):
+        valid, column_for_years = one_year._host_population_window(pop, requested)
+        assert np.shares_memory(valid, pop.universe.valid)
+        for name in pop.values:
+            assert np.shares_memory(column_for_years(name), pop.values[name]), name
+
+        def refuse_stack(*args, **kwargs):
+            raise AssertionError("np.stack should not run for a contiguous window")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(one_year.np, "stack", refuse_stack)
+            arrays = one_year.population_arrays_for_years(pop, requested)
+
+        np.testing.assert_array_equal(
+            np.asarray(arrays["valid"]), pop.universe.valid[expected_rows]
+        )
+        np.testing.assert_array_equal(
+            np.asarray(arrays["income"]), pop.values["income"][expected_rows]
+        )
+        np.testing.assert_array_equal(
+            np.asarray(arrays["weight"]), pop.values["weight"][expected_rows]
+        )
+        np.testing.assert_array_equal(
+            np.asarray(arrays["filing_status"]),
+            pop.values["filing_status"][expected_rows].astype(np.float64),
+        )
+        expected_age2 = np.where(
+            pop.values["age2"][expected_rows] == one_year.prepare.MISSING_WHOLE_NUMBER,
+            np.nan,
+            pop.values["age2"][expected_rows].astype(np.float64),
+        )
+        np.testing.assert_array_equal(np.asarray(arrays["age2"]), expected_age2)
+        expected_draw = np.where(
+            pop.universe.valid[expected_rows],
+            pop.draws["r.bus_loss"][None, :],
+            0.0,
+        )
+        np.testing.assert_array_equal(
+            np.asarray(arrays["r.bus_loss"]), expected_draw
+        )
+
+    # A non-contiguous request falls back to stacking and returns exact values.
+    non_contiguous = (2026, 2028)
+    valid, column_for_years = one_year._host_population_window(pop, non_contiguous)
+    assert not np.shares_memory(valid, pop.universe.valid)
+    assert not np.shares_memory(column_for_years("income"), pop.values["income"])
+    arrays = one_year.population_arrays_for_years(pop, non_contiguous)
+    np.testing.assert_array_equal(
+        np.asarray(arrays["income"]), pop.values["income"][[0, 2]]
+    )
+    np.testing.assert_array_equal(
+        np.asarray(arrays["valid"]), pop.universe.valid[[0, 2]]
+    )
+
+
+def test_heir_arrays_returns_host_numpy_float64_arrays():
+    assert one_year.heir_arrays(None, (2026, 2027)) == {}
+
+    structure = heir_inputs.HeirStructure(
+        years=(2026, 2027, 2028),
+        probability_of_inheriting=np.array(
+            [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]], dtype=np.float64
+        ),
+        inheritance=np.array(
+            [[100.0, 200.0], [300.0, 400.0], [500.0, 600.0]], dtype=np.float64
+        ),
+        files_read=(),
+        unmatched_by_year={2026: 0, 2027: 0, 2028: 0},
+    )
+    selected = one_year.heir_arrays(structure, (2026, 2028))
+    assert set(selected) == {"probability_of_inheriting", "inheritance"}
+    for name, array in selected.items():
+        assert isinstance(array, np.ndarray), name
+        assert not isinstance(array, jax.Array), name
+        assert array.dtype == np.float64, name
+    np.testing.assert_array_equal(
+        selected["probability_of_inheriting"],
+        structure.probability_of_inheriting[[0, 2]],
+    )
+    np.testing.assert_array_equal(
+        selected["inheritance"],
+        structure.inheritance[[0, 2]],
     )

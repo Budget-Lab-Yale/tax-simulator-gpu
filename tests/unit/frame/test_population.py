@@ -157,3 +157,60 @@ def test_a_draw_cannot_change_for_the_same_record_between_years():
     frames[2027].loc[frames[2027]["id"] == 3, "r.bus_loss"] = 0.4
     with pytest.raises(ValueError, match="differs between years"):
         population.population_from_frames(frames, universe())
+
+
+def test_slots_for_year_rejects_unknown_duplicate_and_mismatched_ids():
+    record_universe = prepare.build_universe(
+        {2026: np.array([10, 20]), 2027: np.array([20, 30])}
+    )
+
+    # Unknown ids below, between, and above the universe range are all counted,
+    # and the unknown-id check runs before duplicate detection.
+    with pytest.raises(
+        ValueError,
+        match="4 records in 2026 are not members of the record universe",
+    ):
+        population.population_from_arrays(
+            {
+                2026: {"id": np.array([5, 15, 25, 25]), "weight": np.ones(4)},
+                2027: {"id": np.array([20, 30]), "weight": np.ones(2)},
+            },
+            record_universe,
+        )
+
+    # Duplicate known ids fail before the validity-mask check.
+    with pytest.raises(ValueError, match="population arrays for 2026 contain duplicate ids"):
+        population.population_from_arrays(
+            {
+                2026: {"id": np.array([10, 10]), "weight": np.ones(2)},
+                2027: {"id": np.array([20, 30]), "weight": np.ones(2)},
+            },
+            record_universe,
+        )
+
+    # Unique known ids that do not match the year's validity mask fail last.
+    with pytest.raises(
+        ValueError,
+        match="population arrays for 2026 do not match that year's validity mask",
+    ):
+        population.population_from_arrays(
+            {
+                2026: {"id": np.array([10, 30]), "weight": np.ones(2)},
+                2027: {"id": np.array([20, 30]), "weight": np.ones(2)},
+            },
+            record_universe,
+        )
+
+
+def test_narrow_whole_numbers_handles_float64_without_mutating_input():
+    source = np.array([1.0, np.nan, 42.0], dtype=np.float64)
+    before = source.copy()
+    narrowed = prepare.narrow_whole_numbers("age2", source)
+
+    assert narrowed.dtype == prepare.NARROW_WHOLE_NUMBER_TYPE
+    np.testing.assert_array_equal(
+        narrowed,
+        np.array([1, prepare.MISSING_WHOLE_NUMBER, 42], dtype=prepare.NARROW_WHOLE_NUMBER_TYPE),
+    )
+    np.testing.assert_array_equal(source, before)
+    np.testing.assert_array_equal(prepare.widen_whole_numbers(narrowed), before)
