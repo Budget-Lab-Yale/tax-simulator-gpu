@@ -207,7 +207,6 @@ def test_family_width_avoids_padding_without_adding_groups(count, expected):
     machine = grouping.RunMachine(
         device_total_bytes=device_bytes_for(8, group_size.GAINS_LANE_DEVICE_BYTES),
         has_its_own_device_memory=True,
-        program_cache={},
     )
     assert (
         grouping.group_size_for(family, tuple(range(2027, 2038)), population, machine)
@@ -218,7 +217,7 @@ def test_family_width_avoids_padding_without_adding_groups(count, expected):
 def test_balancing_keeps_cpu_families_at_one_lane():
     family = grouping.Family(False, None, True, tuple(range(10)))
     population = SimpleNamespace(universe=SimpleNamespace(n_slots=1))
-    machine = grouping.RunMachine(512 * GIB, False, {})
+    machine = grouping.RunMachine(512 * GIB, False)
     assert grouping.group_size_for(family, (2027,), population, machine) == 1
 
 
@@ -229,7 +228,7 @@ def test_whole_family_can_use_memory_between_menu_entries(count, expected):
         universe=SimpleNamespace(n_slots=group_size.MEASURED_HOUSEHOLD_COUNT)
     )
     machine = grouping.RunMachine(
-        device_bytes_for(11, group_size.GAINS_LANE_DEVICE_BYTES), True, {}
+        device_bytes_for(11, group_size.GAINS_LANE_DEVICE_BYTES), True
     )
     assert (
         grouping.group_size_for(family, tuple(range(2027, 2038)), population, machine)

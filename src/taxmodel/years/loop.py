@@ -303,6 +303,7 @@ def run_scenarios(
     gains_cell_weights: object = None,
     program_cache: dict | None = None,
     rates_only: bool = False,
+    keep_gains_rates: bool = True,
 ) -> BatchRun:
     """Run every scenario and return each one's results, plus the counters.
 
@@ -331,7 +332,8 @@ def run_scenarios(
     scenario, so it is held once on the host and sent to the device one year
     at a time. A batch with no gains scenario leaves this out.
 
-    ``program_cache`` is a dictionary the caller keeps between calls. A gains
+    ``program_cache`` is a dictionary the caller keeps across the groups and
+    executions of one family and discards when the family finishes. A gains
     scenario's years run twice around one host solve with the same compiled
     year and different cell tables. The cache is keyed by the program, the
     years and ``scenarios_per_program``, not by the number of scenarios in the
@@ -348,6 +350,11 @@ def run_scenarios(
     exports and nothing else. This is the first of a gains scenario's two
     executions, which the host-side selling solve reads and the second
     execution then replaces.
+
+    ``keep_gains_rates`` controls whether a full pass copies each year's
+    ``gains_rate_exports`` back to the host. It defaults to true; the second
+    execution of a gains group sets it to false because the host solve has
+    already finished and nothing reads the second execution's rate exports.
     """
     requested_years = one_year.check_years(years)
     trim_every_year = host_memory.trim_after_every_year()
@@ -415,7 +422,12 @@ def run_scenarios(
                     # before the next year runs, so the device does not hold
                     # two years of each at once.
                     del inputs
-                    one_pass.keep(outputs, totals, reports)
+                    one_pass.keep(
+                        outputs,
+                        totals,
+                        reports,
+                        keep_gains_rates=keep_gains_rates,
+                    )
                 del outputs
                 if trim_every_year:
                     host_memory.give_back_free_memory()

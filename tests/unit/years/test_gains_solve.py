@@ -354,7 +354,12 @@ def _a_gains_program():
     )
 
 
-def _run_the_batch_runner(program, rates_only: bool, cache: dict | None = None):
+def _run_the_batch_runner(
+    program,
+    rates_only: bool,
+    cache: dict | None = None,
+    keep_gains_rates: bool = True,
+):
     """One gains scenario through the batch runner, both ways."""
     from taxmodel.years import loop
 
@@ -374,6 +379,7 @@ def _run_the_batch_runner(program, rates_only: bool, cache: dict | None = None):
         gains_cell_weights=_FAKE_CELL_WEIGHTS,
         program_cache=cache,
         rates_only=rates_only,
+        keep_gains_rates=keep_gains_rates,
     )
 
 
@@ -383,6 +389,25 @@ def test_the_batch_runner_brings_the_rate_exports_back_too():
     exports = batched.runs["scenario"].gains_rate_exports
     assert "reform_on_mechanical_mtr_kg_lt" in exports
     assert exports["reform_on_mechanical_mtr_kg_lt"].shape == (len(YEARS), 2)
+
+
+def test_skipping_gains_rate_exports_keeps_all_reported_numbers():
+    program = _a_gains_program()
+    kept = _run_the_batch_runner(program, rates_only=False, keep_gains_rates=True)
+    skipped = _run_the_batch_runner(program, rates_only=False, keep_gains_rates=False)
+
+    assert skipped.runs["scenario"].gains_rate_exports == {}
+    for year in YEARS:
+        np.testing.assert_array_equal(
+            skipped.runs["scenario"]
+            .grid.get(world_names.Frame.MECHANICAL, world_names.Law.REFORM, year)[
+                "liab_iit_net"
+            ],
+            kept.runs["scenario"]
+            .grid.get(world_names.Frame.MECHANICAL, world_names.Law.REFORM, year)[
+                "liab_iit_net"
+            ],
+        )
 
 
 def test_the_rates_only_pass_exports_the_rates_the_full_pass_does():

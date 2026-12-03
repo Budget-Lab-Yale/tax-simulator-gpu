@@ -177,6 +177,10 @@ def test_a_gains_scenario_composes_the_machinery_and_carries_its_tables_as_data(
     # the do-nothing values before the host solve has run.
     tables = scenario.gains_tables
     assert tables.frozen_cell_table.shape[0] == len(YEARS)
+    # Zero conversions stay on the host as a broadcast view over the year axis.
+    assert isinstance(tables.conversions, np.ndarray)
+    assert tables.conversions.strides[0] == 0
+    assert tables.conversions[0].flags.c_contiguous
     rate_factor = gains_solve.stepper.cell_table_column(
         tables.behavioral_cell_table, "rate_factor"
     )

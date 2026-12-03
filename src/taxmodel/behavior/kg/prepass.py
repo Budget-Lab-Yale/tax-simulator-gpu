@@ -349,26 +349,26 @@ def _cell_sums_by_class(
     )
 
 
-def population_age_cells(
+def population_age_cells_and_weights(
     records: Records,
     *,
     deflator_to_base_year: Array | float,
     charity: CharitableBequestSettings,
     n_ages: int = KG_N_AGES,
-) -> PopulationAgeCells:
-    """Add one year's households up into the age-cell facts no reform changes.
+) -> tuple[PopulationAgeCells, Array, CellWeights, Array]:
+    """One year's population age cells, top-cell joint share, and cell weights.
 
-    The households are the whole year's population, weighted, except dependent
-    filers, who have no balance sheet (``applier.DEPENDENT_FILER_COLUMN``).
-    Decedents are not taken out: gains at death never enter ``kg_lt``, so these
-    are the numbers a living taxpayer reports.  Nothing here reads the law.
+    Computes the eight reform-invariant age-cell fields together with the three
+    quantities that share the same household-level cell assignment and gain
+    stock: the joint-return share of the top age cell's unrealized gain, the
+    per-household cell weights for rate averaging, and each household's age
+    cell index for the conversion channel (-1 for dependent filers).
     """
 
-    row = cell_row_for_household(records, n_ages)
+    row = cell_row_for_household(records, n_ages).astype(jnp.int32)
     # Dependent filers are left out of the cells (applier.DEPENDENT_FILER_COLUMN).
-    weight = jnp.asarray(records["weight"], dtype=jnp.float64) * in_the_gains_cells(
-        records
-    )
+    in_cells = in_the_gains_cells(records)
+    weight = jnp.asarray(records["weight"], dtype=jnp.float64) * in_cells
     mortality = jnp.asarray(records["m_household"], dtype=jnp.float64)
 
     gain_by_asset_class = gain_by_class(records)
@@ -394,8 +394,10 @@ def population_age_cells(
         charity,
     )
 
-    stock = _sum_by_cell(row, weight * gain_stock, n_ages)
-    realizations = _sum_by_cell(row, weight * realized, n_ages)
+    weighted_stock = weight * gain_stock
+    weighted_realizations = weight * realized
+    stock = _sum_by_cell(row, weighted_stock, n_ages)
+    realizations = _sum_by_cell(row, weighted_realizations, n_ages)
     households = _sum_by_cell(row, weight, n_ages)
     deaths = _sum_by_cell(row, weight * mortality, n_ages)
     mortality_gain_weighted = _sum_by_cell(row, weight * mortality * gain_stock, n_ages)
@@ -405,7 +407,13 @@ def population_age_cells(
         row, weight * mortality * gain_stock * charity_share, n_ages
     )
 
-    return PopulationAgeCells(
+    on_a_joint_return = jnp.asarray(records["filing_status"]) == FILING_JOINT
+    joint_dollars = _sum_by_cell(
+        row, jnp.where(on_a_joint_return, weighted_stock, 0.0), n_ages
+    )
+    top_cell_joint_share = bs.divide_where_positive(joint_dollars[-1], stock[-1])
+
+    cells = PopulationAgeCells(
         stock=stock,
         realizations=realizations,
         turnover=_turnover(stock, realizations),
@@ -414,9 +422,43 @@ def population_age_cells(
         charitable_bequest_share=bs.divide_where_positive(
             charity_numerator, mortality_gain_weighted
         ),
-        gain_by_asset_class=_cell_sums_by_class(row, weight, gain_by_asset_class, n_ages),
+        gain_by_asset_class=_cell_sums_by_class(
+            row, weight, gain_by_asset_class, n_ages
+        ),
         tracked_asset_value=_sum_by_cell(row, weight * asset_value, n_ages),
     )
+    cell_weights = CellWeights(
+        cell_row=row,
+        weighted_realizations=weighted_realizations,
+        weighted_stock=weighted_stock,
+    )
+    # A dependent filer is in no age cell, so it converts nothing.
+    conversion_age_index = jnp.where(in_cells > 0, row, jnp.int32(-1))
+    return cells, top_cell_joint_share, cell_weights, conversion_age_index
+
+
+def population_age_cells(
+    records: Records,
+    *,
+    deflator_to_base_year: Array | float,
+    charity: CharitableBequestSettings,
+    n_ages: int = KG_N_AGES,
+) -> PopulationAgeCells:
+    """Add one year's households up into the age-cell facts no reform changes.
+
+    The households are the whole year's population, weighted, except dependent
+    filers, who have no balance sheet (``applier.DEPENDENT_FILER_COLUMN``).
+    Decedents are not taken out: gains at death never enter ``kg_lt``, so these
+    are the numbers a living taxpayer reports.  Nothing here reads the law.
+    """
+
+    cells, _, _, _ = population_age_cells_and_weights(
+        records,
+        deflator_to_base_year=deflator_to_base_year,
+        charity=charity,
+        n_ages=n_ages,
+    )
+    return cells
 
 
 def scenario_age_cells(

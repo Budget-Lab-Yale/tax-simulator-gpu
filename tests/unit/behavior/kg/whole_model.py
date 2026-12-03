@@ -145,7 +145,9 @@ def run_one_scenario(
         n_ages=n_cells,
     )
     laws = stack_lanes([law])
-    cells = many_scenarios.scenario_cells(shared, laws, n_ages=n_cells)
+    stacked = many_scenarios.stack_records(records_by_year)
+    cells = many_scenarios.scenario_cells(stacked, laws, n_ages=n_cells)
+    del stacked
     if frozen or prices is None:
         prices = dict.fromkeys(PRICE_NAMES, jnp.zeros((n_years, n_cells)))
     stacked_prices = stack_lanes([scenario_prices(prices, calibration)])

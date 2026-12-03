@@ -868,7 +868,7 @@ class GroupPrograms:
 
     A group is the scenarios that share one `loop.ScenarioProgram`. Its
     projection year is compiled here, once, at ``scenarios_per_program``
-    lanes, unless an earlier call left it in the run's program cache. The
+    lanes, unless an earlier call left it in the caller's program cache. The
     population totals and the three reported table programs are compiled on
     the first year's columns, inside the pass through the years.
 
@@ -937,7 +937,7 @@ class GroupPrograms:
             self.programs_compiled = 0
 
     def store_in_the_cache(self) -> None:
-        """Put the programs compiled so far into the run's program cache."""
+        """Put the programs compiled so far into the caller's program cache."""
         if self.program_cache is not None:
             self.program_cache[self.cache_key] = (
                 self.compiled,
@@ -1018,11 +1018,11 @@ class PassThroughTheYears:
     A year's results are kept three ways. The small results (population
     totals, distribution tables, marginal-rate sums) stay on the device and
     are stacked when the window is done; the totals are then copied to the
-    host as one array per world. The two per-household results (the detail
-    columns and the gains rate exports) come back to the host every year,
-    because the host-side realization solve reads them there. The columns the
-    totals are formed from never leave the device and are released as soon as
-    this year's totals are formed.
+    host as one array per world. The per-household detail columns come back to
+    the host every year. The gains rate exports come back to the host when
+    ``keep_gains_rates`` is true; a second execution that no longer reads them
+    skips that copy. The columns the totals are formed from never leave the
+    device and are released as soon as this year's totals are formed.
 
     The counters' ``execute_seconds`` is the sum of the year (from just before
     its population is read to the device finishing), the totals, and the
@@ -1103,7 +1103,7 @@ class PassThroughTheYears:
         """The reported tables, each in its own program.
 
         The columns stay on the device. The first year compiles the programs
-        and writes them into the run's program cache.
+        and writes them into the caller's program cache.
         """
         programs = self.programs
         population = device_sums.population_columns_for_reports(raw_year)
@@ -1133,7 +1133,12 @@ class PassThroughTheYears:
         return reports
 
     def keep(
-        self, outputs: one_year.YearOutputs, totals: dict, reports: dict
+        self,
+        outputs: one_year.YearOutputs,
+        totals: dict,
+        reports: dict,
+        *,
+        keep_gains_rates: bool = True,
     ) -> None:
         """Keep the small results on the device; copy the per-household ones to the host."""
         self.totals_by_year.append(totals)
@@ -1148,8 +1153,9 @@ class PassThroughTheYears:
                 report_columns=device_sums.NO_REPORT_COLUMNS,
             )
         )
+        gains_exports = outputs.gains_rate_exports if keep_gains_rates else {}
         self.per_household_by_year.append(
-            _on_the_host((outputs.detail, outputs.gains_rate_exports))
+            _on_the_host((outputs.detail, gains_exports))
         )
 
     def keep_the_gains_rates(self, outputs: one_year.YearOutputs) -> None:

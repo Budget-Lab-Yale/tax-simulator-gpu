@@ -15,8 +15,7 @@ this for each group of scenarios that can share one compiled program:
 6. hand the finished scenarios to the writer and free the group's memory.
 
 Scenarios that do not run the gains model stop after step 3. Grouping, the
-group size, the compiled-program cache, and the compile and memory counters
-are in `run/grouping.py`.
+group size, and the compile and memory counters are in `run/grouping.py`.
 """
 
 from __future__ import annotations
@@ -28,12 +27,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-import jax.numpy as jnp
+import numpy as np
 
 from taxmodel.behavior import loader as behavior_loader
 from taxmodel.behavior import parameters as behavior_parameters
 from taxmodel.behavior.gains import builders
-from taxmodel.behavior.kg import prepass
+from taxmodel.behavior.kg import many_scenarios
 from taxmodel.config import DEFAULT_LAYER, leg_or_none
 from taxmodel.config.interfaces import (
     interface_root,
@@ -248,7 +247,6 @@ def run_scenario_groups(
             provenance=provenance,
             heirs=heirs,
             plain_behavior=plain_behavior,
-            program_cache=machine.program_cache,
             deliver=deliver,
         )
 
@@ -258,7 +256,13 @@ def run_scenario_groups(
             if family.runs_the_gains_model and gains_pieces is None:
                 with timed("reading the shared gains inputs"):
                     gains_pieces = shared_gains_pieces(
-                        population, years, economy, config_root
+                        population,
+                        years,
+                        economy,
+                        config_root,
+                        cluster_death_weight_cap=(
+                            compiled.shared_baseline.scenario.cluster_death_weight_cap
+                        ),
                     )
                 host_memory.note("after the shared gains inputs", trim=True)
             # The group size is chosen from the machine's memory
@@ -286,9 +290,9 @@ class PartitionInputs:
     runs: the scenarios and their laws compiled to one shared layout, the run
     years, the configuration root, the population block, each scenario's
     resolved provenance, the heir structure, the behavior step for scenarios
-    without the gains model, the run-wide compiled-program cache, and the
-    writer each finished group is handed to. Inputs that vary by family (the
-    shared gains pieces, the group size) are passed as separate arguments.
+    without the gains model, and the writer each finished group is handed to.
+    Inputs that vary by family (the shared gains pieces, the group size, and
+    the family's compiled-program cache) are local to the family.
     """
 
     scenarios: tuple[ScenarioSpec, ...]
@@ -299,7 +303,6 @@ class PartitionInputs:
     provenance: dict[str, scenario_provenance.Provenance]
     heirs: Any
     plain_behavior: Any
-    program_cache: dict
     deliver: Callable[[tuple[ScenarioResult, ...]], None]
 
 
@@ -314,11 +317,14 @@ def _run_family(
     The first group compiles the family's program and supplies the shared
     calculators, and every later group reuses both. A last group smaller than
     `size` is padded to `size` inside `years/loop.py`, so every group has the
-    same shape and hits the program cache.
+    same shape and hits the family's program cache. The cache is discarded when
+    the family finishes so compiled executables do not accumulate across
+    families.
     """
     members = [partition.scenarios[position] for position in family.positions]
     laws = [partition.compiled.laws[position] for position in family.positions]
     shared_calculators: dict[str, Any] | None = None
+    program_cache: dict[Any, Any] = {}
     per_call: list[loop.BatchCounters] = []
     for start in range(0, len(members), size):
         shared_calculators, counters = _run_group(
@@ -329,6 +335,7 @@ def _run_family(
             shared_calculators,
             gains_pieces,
             size,
+            program_cache,
         )
         per_call.extend(counters)
     return per_call
@@ -342,6 +349,7 @@ def _run_group(
     shared_calculators: dict[str, Any] | None,
     gains_pieces: SharedGainsPieces | None,
     size: int,
+    program_cache: dict[Any, Any],
 ) -> tuple[dict[str, Any], list[loop.BatchCounters]]:
     """Run one group, start to finish.
 
@@ -351,9 +359,9 @@ def _run_group(
 
     Everything built here (the bound laws, the device results, the assembled
     projections) is a local and is freed on return. What outlives a group is
-    what the writer behind ``deliver`` keeps, the compiled program in the run's
-    program cache, and the shared calculators returned for the family's next
-    group.
+    what the writer behind ``deliver`` keeps, the compiled program in the
+    family's program cache, and the shared calculators returned for the
+    family's next group.
     """
     provenance = partition.provenance
 
@@ -393,6 +401,7 @@ def _run_group(
             partition,
             gains_pieces.cell_weights if gains else None,
             size,
+            program_cache=program_cache,
             rates_only=bool(gains),
         )
     host_memory.note("after the first execution", trim=True)
@@ -410,12 +419,18 @@ def _run_group(
             behavioral_tables, second_batch = _solve_the_selling_choice(
                 members, prepared, gains, solve_group, gains_pieces, first, partition
             )
+        del solve_group
         host_memory.note("after the behavioral gains solves")
         free_the_gains_rate_exports(first, behavioral_tables)
         host_memory.note("after freeing the gains rate exports", trim=True)
         with timed("the second execution"):
             second = _run_the_years(
-                second_batch, partition, gains_pieces.cell_weights, size
+                second_batch,
+                partition,
+                gains_pieces.cell_weights,
+                size,
+                program_cache=program_cache,
+                keep_gains_rates=False,
             )
         host_memory.note("after the second execution", trim=True)
         per_call.append(second.counters)
@@ -471,12 +486,16 @@ def _run_the_years(
     partition: PartitionInputs,
     cell_weights: Any,
     size: int,
+    *,
+    program_cache: dict[Any, Any],
     rates_only: bool = False,
+    keep_gains_rates: bool = True,
 ) -> loop.BatchRun:
     """One execution of the projection years for this group (`years/loop.py`).
 
     With ``rates_only`` the years run for the capital-gains rate exports alone
-    and no reported number is formed.
+    and no reported number is formed. With ``keep_gains_rates=False`` a full
+    pass skips copying the rate exports back to the host.
     """
     return loop.run_scenarios(
         partition.population,
@@ -484,9 +503,10 @@ def _run_the_years(
         years=partition.years,
         heir_structure=partition.heirs,
         gains_cell_weights=cell_weights,
-        program_cache=partition.program_cache,
+        program_cache=program_cache,
         scenarios_per_program=size,
         rates_only=rates_only,
+        keep_gains_rates=keep_gains_rates,
     )
 
 
@@ -598,6 +618,9 @@ class SharedGainsPieces:
     macro_root: Path
     charity_deflator_by_year: Any
     cell_weights: Any
+    shared_solve_inputs: many_scenarios.SharedSolveInputs | None = None
+    conversion_weight: np.ndarray | None = None
+    conversion_age_index: np.ndarray | None = None
 
 
 def shared_gains_pieces(
@@ -605,19 +628,28 @@ def shared_gains_pieces(
     years: tuple[int, ...],
     economy: str,
     config_root: str | Path,
+    *,
+    cluster_death_weight_cap: float | None = None,
 ) -> SharedGainsPieces:
     """Read and build the `SharedGainsPieces` for one partition."""
     macro_root = interface_root(
         "Macro-Projections", economy=leg_or_none(economy), config_root=config_root
     )
-    _estate_parameters, cluster_death_weight_cap = (
-        scenario_provenance.read_estate_bridge()
-    )
+    if cluster_death_weight_cap is None:
+        _estate_parameters, cluster_death_weight_cap = (
+            scenario_provenance.read_estate_bridge()
+        )
     host_records = gains_inputs.host_records_by_year(
         population, years, cluster_death_weight_cap
     )
     chain_spec = builders.read_gains_chain_spec()
     charity_deflator_by_year = builders.charity_deflator_for_years(macro_root, years)
+    prepass_inputs = many_scenarios.population_prepass(
+        host_records,
+        years,
+        macro_root=macro_root,
+        charity=chain_spec.charitable_settings,
+    )
     return SharedGainsPieces(
         years=years,
         host_records=host_records,
@@ -626,7 +658,10 @@ def shared_gains_pieces(
         pricers_by_switch={},
         macro_root=macro_root,
         charity_deflator_by_year=charity_deflator_by_year,
-        cell_weights=prepass.cell_weights_by_year(host_records),
+        cell_weights=prepass_inputs.cell_weights,
+        shared_solve_inputs=prepass_inputs.shared,
+        conversion_weight=prepass_inputs.conversion_weight,
+        conversion_age_index=prepass_inputs.conversion_age_index,
     )
 
 
@@ -670,6 +705,9 @@ def _gains_states_for_group(
             mechanical_equity_markdowns=[
                 ready.mechanical_equity_markdown_by_year for _, ready in running
             ],
+            shared=pieces.shared_solve_inputs,
+            conversion_weight=pieces.conversion_weight,
+            conversion_age_index=pieces.conversion_age_index,
         )
         frozen_tables = gains_solve.solve_frozen_tables_for_group(solve_group)
 
@@ -763,11 +801,15 @@ def batch_scenario(
             # Nothing priced yet (the first execution, or a scenario that
             # prices no conversions). The conversion module runs in every
             # program and reads this table every year, so it must have its
-            # full shape.
+            # full shape. One year of zeros is broadcast along the year axis
+            # on the host so each year slice stays contiguous without
+            # allocating the full multi-year table.
             n_years = len(gains_state.shared.host_records)
             n_households = gains_state.shared.host_records[0]["weight"].shape[0]
-            conversions = jnp.zeros(
-                (n_years, n_households, len(gains_solve.stock_inputs.CONVERSION_LEGS))
+            n_legs = len(gains_solve.stock_inputs.CONVERSION_LEGS)
+            conversions = np.broadcast_to(
+                np.zeros((1, n_households, n_legs), dtype=np.float64),
+                (n_years, n_households, n_legs),
             )
         gains_tables = builders.runtime_tables(
             gains_state.law,

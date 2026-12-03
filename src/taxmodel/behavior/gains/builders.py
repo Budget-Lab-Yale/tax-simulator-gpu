@@ -99,9 +99,9 @@ class GainsTables:
     death_gain_exclusion: Array
     # The conversions the behavioral solve priced, [year, household, leg] over
     # `behavior/kg/stock_inputs.CONVERSION_LEGS`, read by the in-year
-    # conversion module. A scenario whose behavior leg runs no conversion
-    # module carries a table with zero households.
-    conversions: Array
+    # conversion module. A scenario that prices no conversions (or before the
+    # behavioral solve runs) carries an all-zero table of the full shape.
+    conversions: Array | np.ndarray
     # The base year's price level over this year's, one number per run year.
     # The applier deflates each decedent's gross estate by it before running
     # the charitable bequest logits, which were fit in the base year's dollars.
@@ -153,12 +153,14 @@ def runtime_tables(
     charitable bequest logits. Left out, it is one for every year, which means
     no deflation and only suits a caller that has no macro data.
 
-    ``conversions`` is the behavioral solve's [year, household, leg] table for
-    a scenario whose leg runs a conversion module. Left out, the table has
-    zero households, and the two executions must agree on which: the caller
-    passes a zero-filled table of the full shape for the first execution of a
-    converting scenario, so both executions present the compiled program the
-    same shapes.
+    ``conversions`` is the behavioral solve's [year, household, leg] table,
+    read by the conversion module in every gains scenario. The caller passes a
+    zero-filled table of the full shape for the first execution and for
+    scenarios that price no conversions, so every scenario in the family
+    presents the compiled program the same shapes. When given a NumPy array, it
+    is kept on the host without copying it to the device. Left out (for unit
+    tests that run the applier without a conversion module), the table has zero
+    households.
 
     ``mechanical_frozen_cell_tables`` is the frozen pass with the corporate
     markdown subtracted from the stock. Left out, the mechanical worlds read
@@ -178,9 +180,17 @@ def runtime_tables(
         else jnp.asarray(behavioral_cell_tables)
     )
     if conversions is None:
-        conversions = jnp.zeros(
-            (n_years, 0, len(stock_inputs.CONVERSION_LEGS))
+        conversions_array: Array | np.ndarray = np.zeros(
+            (n_years, 0, len(stock_inputs.CONVERSION_LEGS)), dtype=np.float64
         )
+    elif isinstance(conversions, np.ndarray):
+        conversions_array = (
+            conversions
+            if conversions.dtype == np.float64
+            else np.asarray(conversions, dtype=np.float64)
+        )
+    else:
+        conversions_array = jnp.asarray(conversions, dtype=jnp.float64)
     realized_at_death = jnp.asarray(
         [
             regime.realized_at_death_share_by_class(
@@ -202,7 +212,7 @@ def runtime_tables(
         death_gain_exclusion=jnp.asarray(
             law.death_gain_exclusion, dtype=jnp.float64
         ),
-        conversions=jnp.asarray(conversions, dtype=jnp.float64),
+        conversions=conversions_array,
         charity_deflator=(
             jnp.ones(n_years, dtype=jnp.float64)
             if charity_deflator is None

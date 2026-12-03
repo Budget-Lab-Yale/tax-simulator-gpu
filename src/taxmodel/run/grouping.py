@@ -10,9 +10,9 @@ that decides which code runs, so one compiled program serves them all
 
 The rest of this file supports the scenario loop: the host-side stopwatch,
 the compile and memory counters the run manifest records per family, the
-device's memory and the run's compiled-program cache, the group size chosen
-for a family, the calculators one group hands the next, and the release of
-device memory between a gains group's two executions.
+device's memory, the group size chosen for a family, the calculators one group
+hands the next, and the release of host memory between a gains group's two
+executions.
 """
 
 from __future__ import annotations
@@ -321,31 +321,25 @@ def timed(label: str):
 
 @dataclass(frozen=True)
 class RunMachine:
-    """The machine's memory and the run's program cache, read once before the first group.
+    """The machine's memory, read once before the first group.
 
     ``device_total_bytes`` and ``has_its_own_device_memory`` feed the
     group-size arithmetic (`run/group_size.py`): the device's memory, and
     whether it is the device's own (a card) or a pool shared with the host (a
     laptop). The second also decides whether the population block stays
     resident on the device.
-
-    ``program_cache`` is the run's compiled-program cache. A family's first
-    group compiles, and every later group of that family reuses the cached
-    program.
     """
 
     device_total_bytes: int
     has_its_own_device_memory: bool
-    program_cache: dict
 
 
 def read_the_machine() -> RunMachine:
-    """Read the device's memory and open the run's compiled-program cache."""
+    """Read the device's memory."""
     device = jax.devices()[0]
     return RunMachine(
         device_total_bytes=group_size.read_device_total_bytes(device),
         has_its_own_device_memory=has_its_own_device_memory(device),
-        program_cache={},
     )
 
 
@@ -413,11 +407,12 @@ def share_the_familys_calculators(
 def free_the_gains_rate_exports(first: loop.BatchRun, scenario_ids: Any) -> None:
     """Release the per-household rate exports once the selling choice is solved.
 
-    The rates themselves are small, since the compiled program averaged them
-    into age cells, but the conversion channel's inputs are eighteen columns
-    of [year, household] per gains scenario, about a gigabyte a scenario over
-    a thirty-year window. They stay on the device until released here, and the
-    second execution needs that memory for its own temporaries.
+    The cell rates themselves are small, since the compiled program averaged
+    them into age cells, but the conversion channel's inputs are twenty
+    columns of [year, household] per gains scenario, about a gigabyte a
+    scenario over a thirty-year window. They sit on the host until released
+    here, and freeing them keeps host memory from holding them through the
+    second execution.
     """
     for scenario_id in scenario_ids:
         first.runs[scenario_id].gains_rate_exports.clear()

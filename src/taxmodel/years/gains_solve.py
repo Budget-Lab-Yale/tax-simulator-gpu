@@ -93,7 +93,11 @@ from taxmodel.behavior.kg import (
     stepper,
     stock_inputs,
 )
-from taxmodel.behavior.kg.applier import DEEMED_ASSET_CLASSES
+from taxmodel.behavior.kg.applier import (
+    DEEMED_ASSET_CLASSES,
+    cell_row_for_household,
+    in_the_gains_cells,
+)
 from taxmodel.behavior.kg.inputs import Calibration, ScheduleInputs
 from taxmodel.behavior.kg.stock_inputs import KG_N_AGES
 from taxmodel.years.stacking import stack_lanes
@@ -131,6 +135,11 @@ class GainsSolveGroup:
     ``mechanical_equity_markdown`` is the markdown from the paths built with
     the base fixed, [scenario, year], and feeds the mechanical worlds' frozen
     pass.
+
+    ``conversion_weight`` and ``conversion_age_index`` are host NumPy arrays
+    shaped [year, household] (float64 and int32, with -1 for dependent filers)
+    used by :func:`build_conversion_pool` without retaining stacked device
+    records across executions.
     """
 
     scenario_ids: tuple[str, ...]
@@ -143,6 +152,8 @@ class GainsSolveGroup:
     compiled_laws: tuple[Any, ...]
     mechanical_equity_markdown: Array
     conversion_settings: tuple[tuple[float, float] | None, ...]
+    conversion_weight: np.ndarray
+    conversion_age_index: np.ndarray
 
 
 def scenario_law_for_solve(
@@ -210,11 +221,16 @@ def prepare_gains_solve_group(
     charity: prepass.CharitableBequestSettings | None = None,
     settings_file: Path | str = DEFAULT_SETTINGS_FILE,
     calibrations: Sequence[Calibration] | None = None,
+    shared: many_scenarios.SharedSolveInputs | None = None,
+    conversion_weight: np.ndarray | None = None,
+    conversion_age_index: np.ndarray | None = None,
 ) -> GainsSolveGroup:
     """Read and build the inputs to a group's two batched solves.
 
-    Two passes over the population's households: one for the age cells no
-    reform changes, one for the two fields each reform changes.
+    When ``shared``, ``conversion_weight``, and ``conversion_age_index`` are
+    passed in from the partition's pre-pass, only the law-dependent scenario
+    cells are computed here. Stacked device records are released as soon as
+    ``scenario_cells`` returns.
 
     ``equity_markdowns`` are the markdowns from the eroded-base corporate
     paths and ``mechanical_equity_markdowns`` those from the fixed-base paths.
@@ -234,12 +250,39 @@ def prepare_gains_solve_group(
     # is built.
     _shared_program_settings(calibrations)
     laws_by_scenario = tuple(read_gains_law(law, n_years) for law in compiled_laws)
-    shared = many_scenarios.shared_solve_inputs(
-        host_records,
-        years,
-        macro_root=macro_root,
-        charity=charity,
-    )
+    stacked = many_scenarios.stack_records(host_records)
+    if shared is None:
+        prepass_inputs = many_scenarios.population_prepass(
+            host_records,
+            years,
+            macro_root=macro_root,
+            charity=charity,
+            stacked_records=stacked,
+        )
+        shared = prepass_inputs.shared
+        if conversion_weight is None:
+            conversion_weight = prepass_inputs.conversion_weight
+        if conversion_age_index is None:
+            conversion_age_index = prepass_inputs.conversion_age_index
+    else:
+        if conversion_weight is None:
+            conversion_weight = np.stack(
+                [
+                    np.asarray(records["weight"], dtype=np.float64)
+                    for records in host_records
+                ]
+            )
+        if conversion_age_index is None:
+            conversion_age_index = np.asarray(
+                jax.device_get(
+                    jnp.where(
+                        in_the_gains_cells(stacked) > 0,
+                        cell_row_for_household(stacked, KG_N_AGES),
+                        -1,
+                    )
+                ),
+                dtype=np.int32,
+            )
     laws = stack_lanes(
         [
             scenario_law_for_solve(
@@ -255,6 +298,8 @@ def prepare_gains_solve_group(
             )
         ]
     )
+    cells = many_scenarios.scenario_cells(stacked, laws)
+    del stacked
     if mechanical_equity_markdowns is None:
         mechanical_equity_markdowns = equity_markdowns
     mechanical_markdown = jnp.stack(
@@ -275,7 +320,7 @@ def prepare_gains_solve_group(
         years=tuple(int(year) for year in years),
         shared=shared,
         laws=laws,
-        cells=many_scenarios.scenario_cells(shared, laws),
+        cells=cells,
         calibrations=calibrations,
         laws_by_scenario=laws_by_scenario,
         compiled_laws=tuple(compiled_laws),
@@ -286,6 +331,8 @@ def prepare_gains_solve_group(
             else None
             for leg in behavior_legs
         ),
+        conversion_weight=conversion_weight,
+        conversion_age_index=conversion_age_index,
     )
 
 
@@ -559,10 +606,12 @@ def solve_behavioral_tables_for_group(
         sigma, pass_through_labor_share = conversion_settings
         priced = _price_conversions(
             build_conversion_pool(
-                group.shared.records,
+                None,
                 exports,
                 group.compiled_laws[position],
                 n_years,
+                weight=group.conversion_weight,
+                age_index=group.conversion_age_index,
             ),
             sigma,
             pass_through_labor_share,

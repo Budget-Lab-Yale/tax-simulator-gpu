@@ -200,7 +200,9 @@ def solve_all_at_once(macro_root: Path, *, frozen: bool):
     laws = jax.tree.map(
         lambda *leaves: jnp.stack(leaves), *[law_of(reform) for reform in REFORMS]
     )
-    cells = many_scenarios.scenario_cells(shared, laws)
+    stacked = many_scenarios.stack_records(records)
+    cells = many_scenarios.scenario_cells(stacked, laws)
+    del stacked
 
     no_prices = dict.fromkeys(
         whole_model.PRICE_NAMES, jnp.zeros((len(YEARS), prepass.KG_N_AGES))
@@ -309,4 +311,35 @@ def test_the_population_cells_are_the_ones_the_pre_pass_builds(macro_root):
                 )
             )
         ) < 1e-6
+
+
+def test_population_prepass_returns_host_cell_weights_and_drops_records(macro_root):
+    """The fused pre-pass matches prepass.cell_weights_by_year on the host and
+    keeps per-household records off SharedSolveInputs."""
+
+    records = [households() for _ in YEARS]
+    result = many_scenarios.population_prepass(
+        records,
+        YEARS,
+        macro_root=macro_root,
+        charity=prepass.read_charitable_bequest_settings(),
+    )
+    assert not hasattr(result.shared, "records")
+
+    expected = prepass.cell_weights_by_year(records)
+    assert isinstance(result.cell_weights.cell_row, np.ndarray)
+    assert isinstance(result.cell_weights.weighted_realizations, np.ndarray)
+    assert isinstance(result.cell_weights.weighted_stock, np.ndarray)
+    np.testing.assert_array_equal(result.cell_weights.cell_row, np.asarray(expected.cell_row))
+    np.testing.assert_allclose(
+        result.cell_weights.weighted_realizations,
+        np.asarray(expected.weighted_realizations),
+    )
+    np.testing.assert_allclose(
+        result.cell_weights.weighted_stock,
+        np.asarray(expected.weighted_stock),
+    )
+    assert result.conversion_weight.dtype == np.float64
+    assert result.conversion_age_index.dtype == np.int32
+    np.testing.assert_array_equal(result.conversion_age_index, result.cell_weights.cell_row)
 

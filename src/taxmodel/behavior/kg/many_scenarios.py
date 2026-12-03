@@ -96,10 +96,8 @@ OPTIONAL_RECORD_COLUMNS: tuple[str, ...] = ("dep_status",)
 class SharedSolveInputs:
     """What every scenario's solve reads and no scenario changes.
 
-    ``records`` is the run's households stacked over years, one array per
-    column shaped [year, household], indexed by the population block's own
-    column names. ``population_cells`` holds the age-cell fields no reform can
-    move, each shaped [year, age].
+    ``population_cells`` holds the age-cell fields no reform can move, each
+    shaped [year, age].
 
     The rest is what the stock of unrealized gain is carried forward with, and
     no reform changes any of it either: the operator that ages a cell's stock
@@ -110,7 +108,6 @@ class SharedSolveInputs:
     cells' own (``assemble.mortality_above_the_top_code_for_tax_units``).
     """
 
-    records: dict[str, Array]
     population_cells: prepass.PopulationAgeCells
     aging_operator: Array
     heir_operator: Array
@@ -203,7 +200,22 @@ for _registered in (
 # ---------------------------------------------------------------------------
 
 
-def _stack_records(
+class PopulationPrepass(NamedTuple):
+    """Everything computed once per partition from the population records.
+
+    ``shared`` stays small (cell-level arrays and stock operators). The three
+    per-household outputs (``cell_weights``, ``conversion_weight``, and
+    ``conversion_age_index``) are plain host NumPy arrays so they occupy no
+    device memory between executions.
+    """
+
+    shared: SharedSolveInputs
+    cell_weights: prepass.CellWeights
+    conversion_weight: np.ndarray
+    conversion_age_index: np.ndarray
+
+
+def stack_records(
     records_by_year: Sequence[Mapping[str, np.ndarray]],
 ) -> dict[str, Array]:
     """The run's households as one array per column, shaped [year, household].
@@ -224,6 +236,64 @@ def _stack_records(
     }
 
 
+def population_prepass(
+    records_by_year: Sequence[Mapping[str, np.ndarray]],
+    years: Sequence[int],
+    *,
+    macro_root: str | Path,
+    charity: prepass.CharitableBequestSettings,
+    n_ages: int = KG_N_AGES,
+    stacked_records: dict[str, Array] | None = None,
+) -> PopulationPrepass:
+    """Population age cells, stock operators, host cell weights, and conversion indexes.
+
+    Built once per partition in a single compiled pass over all years. The
+    stacked per-household records are not retained on ``SharedSolveInputs``,
+    and the per-household cell weights and conversion age indexes are copied to
+    host NumPy arrays once here.
+    """
+
+    stacked = (
+        stack_records(records_by_year) if stacked_records is None else stacked_records
+    )
+    deflator = price_deflator_to_base_year(macro_root, years, charity.base_year)
+
+    cells, top_cell_joint_share, cell_weights, conversion_age_index = (
+        _population_cells_program(
+            stacked, jnp.asarray(deflator), charity=charity, n_ages=n_ages
+        )
+    )
+    host_cell_weights, host_conversion_age_index = jax.device_get(
+        (cell_weights, conversion_age_index)
+    )
+    conversion_weight = np.stack(
+        [np.asarray(records["weight"], dtype=np.float64) for records in records_by_year]
+    )
+
+    heir_age_shares = prepass.read_heir_age_distribution()
+    operators = stock_operators(heir_age_shares, n_ages)
+
+    shared = SharedSolveInputs(
+        population_cells=cells,
+        aging_operator=operators[0],
+        heir_operator=operators[1],
+        discount_factor_by_year=jnp.asarray(
+            nominal_discount_factor_by_year(macro_root, years), dtype=jnp.float64
+        ),
+        mortality_above_top_code=mortality_above_the_top_code_for_tax_units(
+            life_table.mortality_above_the_top_code(years),
+            top_cell_joint_share,
+        ),
+        years=jnp.asarray(list(years)),
+    )
+    return PopulationPrepass(
+        shared=shared,
+        cell_weights=host_cell_weights,
+        conversion_weight=conversion_weight,
+        conversion_age_index=np.asarray(host_conversion_age_index, dtype=np.int32),
+    )
+
+
 def shared_solve_inputs(
     records_by_year: Sequence[Mapping[str, np.ndarray]],
     years: Sequence[int],
@@ -234,34 +304,17 @@ def shared_solve_inputs(
 ) -> SharedSolveInputs:
     """Everything the batched solve reads from the population and the economy.
 
-    This is built once per run, and the population half of the age cells is
-    worked out in its own small compiled program over all thirty years at once.
+    This is built once per partition, and the population half of the age cells
+    is worked out in its own small compiled program over all years at once.
     """
 
-    stacked = _stack_records(records_by_year)
-    deflator = price_deflator_to_base_year(macro_root, years, charity.base_year)
-
-    cells = _population_cells_program(
-        stacked, jnp.asarray(deflator), charity=charity, n_ages=n_ages
-    )
-
-    heir_age_shares = prepass.read_heir_age_distribution()
-    operators = stock_operators(heir_age_shares, n_ages)
-
-    return SharedSolveInputs(
-        records=stacked,
-        population_cells=cells,
-        aging_operator=operators[0],
-        heir_operator=operators[1],
-        discount_factor_by_year=jnp.asarray(
-            nominal_discount_factor_by_year(macro_root, years), dtype=jnp.float64
-        ),
-        mortality_above_top_code=mortality_above_the_top_code_for_tax_units(
-            life_table.mortality_above_the_top_code(years),
-            _joint_share_of_top_cell_program(stacked, n_ages=n_ages),
-        ),
-        years=jnp.asarray(list(years)),
-    )
+    return population_prepass(
+        records_by_year,
+        years,
+        macro_root=macro_root,
+        charity=charity,
+        n_ages=n_ages,
+    ).shared
 
 
 def baseline_cells(population: prepass.PopulationAgeCells) -> BaselineCells:
@@ -277,18 +330,6 @@ def baseline_cells(population: prepass.PopulationAgeCells) -> BaselineCells:
     )
 
 
-@partial(jax.jit, static_argnames=("n_ages",))
-def _joint_share_of_top_cell_program(
-    records: dict[str, Array], *, n_ages: int
-) -> Array:
-    """The joint-return share of the top cell's gain, every year at once."""
-
-    def one_year(year_records: dict[str, Array]) -> Array:
-        return prepass.joint_share_of_top_cell_gain(year_records, n_ages=n_ages)
-
-    return jax.vmap(one_year)(records)
-
-
 @partial(jax.jit, static_argnames=("charity", "n_ages"))
 def _population_cells_program(
     records: dict[str, Array],
@@ -296,13 +337,13 @@ def _population_cells_program(
     *,
     charity: prepass.CharitableBequestSettings,
     n_ages: int,
-) -> prepass.PopulationAgeCells:
-    """The eight age-cell fields no reform changes, every year at once."""
+) -> tuple[prepass.PopulationAgeCells, Array, prepass.CellWeights, Array]:
+    """Population age cells, top-cell joint share, and cell weights, every year at once."""
 
     def one_year(
         year_records: dict[str, Array], deflator: Array
-    ) -> prepass.PopulationAgeCells:
-        return prepass.population_age_cells(
+    ) -> tuple[prepass.PopulationAgeCells, Array, prepass.CellWeights, Array]:
+        return prepass.population_age_cells_and_weights(
             year_records,
             deflator_to_base_year=deflator,
             charity=charity,
@@ -351,7 +392,7 @@ def _exclusions_for_year(
 
 @partial(jax.jit, static_argnames=("n_ages",))
 def scenario_cells(
-    shared: SharedSolveInputs,
+    records: dict[str, Array],
     laws: ScenarioLaw,
     *,
     n_ages: int = KG_N_AGES,
@@ -361,7 +402,9 @@ def scenario_cells(
     Both of a scenario's two passes (the frozen one before any year is
     simulated and the behavioral one between the two executions) read the same
     cells, because neither the exclusions nor the corporate exposure depends on
-    a rate, so this one compiled program runs once per run.
+    a rate, so this one compiled program runs once per group. ``records`` is
+    the stacked [year, household] dict from :func:`stack_records`, passed in
+    explicitly so the caller can release it as soon as the cells are computed.
     """
 
     def one_year(
@@ -383,7 +426,7 @@ def scenario_cells(
 
     def one_scenario(law: ScenarioLaw) -> prepass.ScenarioAgeCells:
         return jax.vmap(one_year, in_axes=(0, 0, 0, 0, 0, None))(
-            shared.records,
+            records,
             law.section_121_by_status,
             law.death_gain_by_status,
             law.joint_death_gain,

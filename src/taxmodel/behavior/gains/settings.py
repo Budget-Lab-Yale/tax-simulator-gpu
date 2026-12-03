@@ -362,33 +362,51 @@ def _top_bracket_threshold(law: object, n_years: int) -> np.ndarray:
 
 
 def build_conversion_pool(
-    host_records: Mapping[str, Array],
+    host_records: Mapping[str, Array] | None,
     rate_exports: Mapping[str, Array],
     reform_law: object,
     n_years: int,
+    *,
+    weight: Array | np.ndarray | None = None,
+    age_index: Array | np.ndarray | None = None,
 ) -> stock_inputs.ConversionPool:
     """The conversion channel's per-household inputs, from the first execution.
 
-    ``host_records`` holds the run's households stacked with a row per year.
-    A converted dollar lands in the household's age cell.
+    ``host_records`` holds the run's households stacked with a row per year,
+    used when precomputed ``weight`` and ``age_index`` arrays are not passed
+    in. A converted dollar lands in the household's age cell.
 
     The leg amounts, taxable income and filing status come off the mechanical
     frame, and the leg rates and the rate on realized long-term gain are the
-    same frame's prices under both laws. The weight and the age come from the
-    host records, which describe the same households in the same order. The
-    top-bracket threshold is the reform law's, resolved by filing status.
+    same frame's prices under both laws. The weight and the age come from
+    ``weight`` and ``age_index`` (or ``host_records`` when omitted), which
+    describe the same households in the same order. The top-bracket threshold
+    is the reform law's, resolved by filing status.
     """
 
     def stacked(name: str) -> Array:
         return exported_column(rate_exports, name)
 
-    weight = jnp.asarray(host_records["weight"])
-    # A dependent filer is in no age cell, so it converts nothing.
-    age_index = jnp.where(
-        applier_module.in_the_gains_cells(host_records) > 0,
-        applier_module.cell_row_for_household(host_records, KG_N_AGES),
-        -1,
-    )
+    if (weight is None or age_index is None) and host_records is None:
+        raise ValueError(
+            "build_conversion_pool needs either host_records or both weight "
+            "and age_index"
+        )
+    if weight is None:
+        assert host_records is not None
+        weight_array = jnp.asarray(host_records["weight"])
+    else:
+        weight_array = jnp.asarray(weight)
+    if age_index is None:
+        assert host_records is not None
+        # A dependent filer is in no age cell, so it converts nothing.
+        age_index_array = jnp.where(
+            applier_module.in_the_gains_cells(host_records) > 0,
+            applier_module.cell_row_for_household(host_records, KG_N_AGES),
+            -1,
+        ).astype(jnp.int32)
+    else:
+        age_index_array = jnp.asarray(age_index, dtype=jnp.int32)
 
     filing_status = np.asarray(stacked("mechanical_filing_status"))
     thresholds = _top_bracket_threshold(reform_law, n_years)
@@ -422,8 +440,8 @@ def build_conversion_pool(
         axis=-1,
     )
     return stock_inputs.ConversionPool(
-        weight=weight,
-        age_index=age_index,
+        weight=weight_array,
+        age_index=age_index_array,
         taxable_income=stacked("mechanical_txbl_inc"),
         top_bracket_threshold=threshold_by_household,
         leg_amount=leg_amount,

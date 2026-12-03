@@ -156,7 +156,15 @@ def price_gains_cells_under_current_law(
             provenance=provenance,
             shared_baseline=compiled.shared_baseline,
         )
-        pieces = shared_gains_pieces(population, years, economy_leg, config_root)
+        pieces = shared_gains_pieces(
+            population,
+            years,
+            economy_leg,
+            config_root,
+            cluster_death_weight_cap=(
+                compiled.shared_baseline.scenario.cluster_death_weight_cap
+            ),
+        )
         # The frozen pass, solved as a group of one scenario. The calibration's
         # fitted numbers do not exist yet, so the group is handed a placeholder
         # calibration. The frozen pass does not read them. Nothing is converted
@@ -172,6 +180,9 @@ def price_gains_cells_under_current_law(
             equity_markdowns=[ready.equity_markdown_by_year],
             mechanical_equity_markdowns=[ready.mechanical_equity_markdown_by_year],
             calibrations=[settings.placeholder_calibration()],
+            shared=pieces.shared_solve_inputs,
+            conversion_weight=pieces.conversion_weight,
+            conversion_age_index=pieces.conversion_age_index,
         )
         (frozen,) = gains_solve.solve_frozen_tables_for_group(solve_group)
         gains_state = gains_state_for_scenario(

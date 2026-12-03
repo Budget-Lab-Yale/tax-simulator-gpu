@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -64,6 +65,23 @@ POPULATION_COLUMNS: tuple[str, ...] = (
 )
 
 
+@jax.jit
+def _estate_mortality_and_gross(
+    estate_columns: dict[str, jnp.ndarray],
+    cluster_death_weight_cap: jnp.ndarray,
+    cluster_floor: jnp.ndarray,
+    valid: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Donor-cluster mortality scale and gross estate for one year."""
+    result = calc_estate_mortality(
+        estate_columns,
+        cluster_death_weight_cap,
+        cluster_floor,
+        valid,
+    )
+    return result["donor_cluster_scale"], result["estate_economic_gross"]
+
+
 def host_records_by_year(
     population: PopulationSource,
     years: Sequence[int],
@@ -95,74 +113,76 @@ def host_records_by_year(
         (DEPENDENT_FILER_COLUMN,) if has_dependent_flag else ()
     )
 
+    cap = jnp.asarray(float(cluster_death_weight_cap), dtype=jnp.float64)
+    floor = jnp.asarray(DONOR_CLUSTER_GROSS_ESTATE_FLOOR, dtype=jnp.float64)
+    estate_column_names = (
+        "weight",
+        "filing_status",
+        "q_death1",
+        "q_death2",
+        *ESTATE_ASSET_COLS,
+    )
+
     frames: list[dict[str, np.ndarray]] = []
     for year in years:
         # One year at a time, and only the columns below, so that a run whose
         # population is read from disk does not hold every year's households.
         one_year = population.year(int(year), columns=columns_read)
         valid = np.asarray(one_year.valid, dtype=bool)
+        cols = {name: one_year.values_as_float(name) for name in columns_read}
 
-        def column(name: str, one_year=one_year) -> np.ndarray:
-            return one_year.values_as_float(name)
-
-        values = np.stack([column(name) for name in CAPITAL_GAINS_VALUE_COLS], axis=1)
-        bases = np.stack([column(name) for name in CAPITAL_GAINS_BASIS_COLS], axis=1)
+        values = np.stack([cols[name] for name in CAPITAL_GAINS_VALUE_COLS], axis=1)
+        bases = np.stack([cols[name] for name in CAPITAL_GAINS_BASIS_COLS], axis=1)
         gain_by_class = np.nan_to_num(values - bases, nan=0.0)
         gain_stock = np.maximum(gain_by_class, 0.0).sum(axis=1)
 
-        filing_status = column("filing_status")
-        own_death = column("q_death1")
-        spouse_death = column("q_death2")
+        filing_status = cols["filing_status"]
+        own_death = cols["q_death1"]
+        spouse_death = cols["q_death2"]
         both_die = (filing_status == FILING_JOINT) & ~np.isnan(spouse_death)
         mortality = np.nan_to_num(
             np.where(both_die, own_death * spouse_death, own_death), nan=0.0
         )
         estate_columns = {
-            name: jnp.asarray(column(name))
-            for name in ("weight", "filing_status", "q_death1", "q_death2")
-            + ESTATE_ASSET_COLS
+            name: jnp.asarray(cols[name]) for name in estate_column_names
         }
-        donor_cluster_scale = np.asarray(
-            calc_estate_mortality(
+        donor_cluster_scale, estate_gross = jax.device_get(
+            _estate_mortality_and_gross(
                 estate_columns,
-                jnp.asarray(float(cluster_death_weight_cap)),
-                jnp.asarray(DONOR_CLUSTER_GROSS_ESTATE_FLOOR),
+                cap,
+                floor,
                 jnp.asarray(valid),
-            )["donor_cluster_scale"]
+            )
         )
         mortality = np.where(valid, mortality * donor_cluster_scale, 0.0)
 
-        age = column("age1")
+        age = cols["age1"]
         age = np.where(np.isnan(age), shares.band_lower_bounds[0], age)
-        is_male = np.nan_to_num(column("male1"), nan=0.0) == 1
+        is_male = np.nan_to_num(cols["male1"], nan=0.0) == 1
         unmarried = np.isin(filing_status, widowhood.UNMARRIED_FILING_STATUSES)
-        never_divorced = np.isnan(column("divorce_year"))
+        never_divorced = np.isnan(cols["divorce_year"])
         p_widow = np.where(
             unmarried & never_divorced, shares.for_age_and_sex(age, is_male), 0.0
         )
 
-        estate_gross = np.nansum(
-            np.stack([column(name) for name in ESTATE_ASSET_COLS], axis=1), axis=1
-        )
-
         frame: dict[str, np.ndarray] = {
-            "weight": np.where(valid, column("weight"), 0.0),
-            "kg_lt": np.nan_to_num(column("kg_lt"), nan=0.0),
+            "weight": np.where(valid, cols["weight"], 0.0),
+            "kg_lt": np.nan_to_num(cols["kg_lt"], nan=0.0),
             "age1": age,
-            "age2": np.nan_to_num(column("age2"), nan=0.0),
+            "age2": np.nan_to_num(cols["age2"], nan=0.0),
             "filing_status": filing_status,
             DEPENDENT_FILER_COLUMN: (
-                np.nan_to_num(column(DEPENDENT_FILER_COLUMN), nan=0.0)
+                np.nan_to_num(cols[DEPENDENT_FILER_COLUMN], nan=0.0)
                 if has_dependent_flag
                 else np.zeros_like(filing_status)
             ),
             "m_household": mortality,
             "p_widow": p_widow,
             "unrealized_gain_stock": gain_stock,
-            "estate_economic_gross": estate_gross,
+            "estate_economic_gross": np.asarray(estate_gross, dtype=np.float64),
         }
         for name in (*CAPITAL_GAINS_VALUE_COLS, *CAPITAL_GAINS_BASIS_COLS):
-            frame[name] = column(name)
+            frame[name] = cols[name]
         frames.append(frame)
     return frames
 
