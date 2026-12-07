@@ -1,3 +1,5 @@
+import dataclasses
+
 import jax.numpy as jnp
 import numpy as np
 
@@ -34,6 +36,13 @@ def test_a_short_term_carryover_is_netted_before_the_loss_limit():
     )
     np.testing.assert_allclose(out["txbl_kg"], -3_000.0)
     np.testing.assert_allclose(out["kg_pref"], 0.0)
+    # Without a binding loss limit, the amount entering AGI is the whole
+    # Schedule D net loss of $5,000.
+    no_limit = dataclasses.replace(LAW, kg_loss_limit=jnp.asarray(1e9))
+    out = calc_kg(
+        records(kg_st=5_000.0, kg_st_carryover=20_000.0, kg_lt=10_000.0), no_limit, 2019
+    )
+    np.testing.assert_allclose(out["txbl_kg"], -5_000.0)
 
 
 def test_a_long_term_carryover_reduces_the_preferred_amount():
