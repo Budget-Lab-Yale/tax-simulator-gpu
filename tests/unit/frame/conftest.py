@@ -40,6 +40,8 @@ SALT_INCOME_COLS = [
     "gross_pens_dist",
     "kg_st",
     "kg_lt",
+    "kg_st_carryover",
+    "kg_lt_carryover",
     "other_gains",
     "alimony",
     "sole_prop1",

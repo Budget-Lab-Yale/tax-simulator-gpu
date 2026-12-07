@@ -284,6 +284,8 @@ RECORD_COLUMNS = (
     # Capital gains
     "kg_st",
     "kg_lt",
+    "kg_st_carryover",
+    "kg_lt_carryover",
     "kg_lt_basis",
     "kg_lt_years_held",
     "kg_lt_cpi_ratio",

@@ -301,3 +301,40 @@ class TestSplittingOverlappingWages:
         frame = prepare.read_tax_data_year_frame(tmp_path, 2026)
         assert frame.loc[0, "wages_base1"] == 17_500.0
         assert "wages" not in frame.columns
+
+
+class TestCapitalLossCarryovers:
+    """A file without carryover columns is read as having no carryovers."""
+
+    def test_a_year_of_text_without_carryovers_reads_them_as_zero(self, tmp_path):
+        # Production Tax-Data has no carryover columns; its kg_st and kg_lt
+        # are this year's net gains.
+        year = tax_data_year([{"id": 1, "wages1": 20_000.0}])
+        year.to_csv(tmp_path / "tax_units_2026.csv", index=False)
+        frame = prepare.read_tax_data_year_frame(tmp_path, 2026)
+        for name in prepare.LOSS_CARRYOVER_COLUMNS:
+            assert frame.loc[0, name] == 0.0
+
+    def test_a_year_of_text_with_carryovers_keeps_them(self, tmp_path):
+        year = tax_data_year([{"id": 1, "wages1": 20_000.0}])
+        year["kg_st_carryover"] = 4_000.0
+        year["kg_lt_carryover"] = 7_000.0
+        year.to_csv(tmp_path / "tax_units_2026.csv", index=False)
+        frame = prepare.read_tax_data_year_frame(tmp_path, 2026)
+        assert frame.loc[0, "kg_st_carryover"] == 4_000.0
+        assert frame.loc[0, "kg_lt_carryover"] == 7_000.0
+
+    def test_a_bridge_file_without_carryovers_reads_them_as_zero(self, tmp_path):
+        # A bridge file converted before the columns existed.
+        pd.DataFrame({"id": [1, 2], "kg_st": [-500.0, 0.0]}).to_parquet(
+            prepare.bridge_year_path(tmp_path, 2026), index=False
+        )
+        numeric, _ = prepare.read_bridge_year_columns(tmp_path, 2026)
+        assert set(prepare.LOSS_CARRYOVER_COLUMNS) <= set(numeric)
+        arrays, _ = prepare.read_bridge_year_arrays(
+            tmp_path, 2026, columns=["id", "kg_st", "kg_lt_carryover"]
+        )
+        np.testing.assert_array_equal(arrays["kg_lt_carryover"], [0.0, 0.0])
+        assert "kg_st_carryover" not in arrays
+        arrays, _ = prepare.read_bridge_year_arrays(tmp_path, 2026)
+        np.testing.assert_array_equal(arrays["kg_st_carryover"], [0.0, 0.0])

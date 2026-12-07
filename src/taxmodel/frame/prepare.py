@@ -214,6 +214,25 @@ NEVER_READ_COLUMNS: tuple[str, ...] = (
 )
 
 
+# The capital losses carried over from earlier years, short-term and
+# long-term, as positive amounts. The Tax-Data rebuild writes `kg_st` and
+# `kg_lt` as this year's net gains and these two columns beside them; the
+# Schedule D step subtracts each from its own term. Production Tax-Data has no
+# carryover columns: its `kg_st` and `kg_lt` are this year's net gains and it
+# does not impute carryovers. A file without the columns is read as having
+# no carryovers (`add_zero_carryovers_where_absent`).
+LOSS_CARRYOVER_COLUMNS: tuple[str, ...] = ("kg_st_carryover", "kg_lt_carryover")
+
+
+def add_zero_carryovers_where_absent(frame: pd.DataFrame) -> pd.DataFrame:
+    """Add a zero column for each capital loss carryover the file does not have."""
+    absent = [name for name in LOSS_CARRYOVER_COLUMNS if name not in frame.columns]
+    if not absent:
+        return frame
+    added = pd.DataFrame({name: 0.0 for name in absent}, index=frame.index)
+    return pd.concat([frame, added], axis=1)
+
+
 # The columns `split_overlapping_wages` reads.
 _WAGE_PIECES: tuple[str, ...] = (
     "wages1",
@@ -289,7 +308,9 @@ def read_tax_data_year_frame(
     """One year of Tax-Data text, optionally limited to named records, split into pieces.
 
     The overlapping wage, sole-proprietorship and farm columns are split here,
-    where Tax-Data enters the model. See `split_overlapping_wages`.
+    where Tax-Data enters the model. See `split_overlapping_wages`. A file
+    without capital loss carryover columns gets zero carryovers
+    (`LOSS_CARRYOVER_COLUMNS`).
     """
     path = Path(tax_data_root) / f"tax_units_{year}.csv"
     frame = pd.read_csv(path, low_memory=False)
@@ -300,6 +321,7 @@ def read_tax_data_year_frame(
     # Split after selecting named records, so the warning about bad tips and
     # overtime names the records this run taxes.
     frame = split_overlapping_wages(frame, year)
+    frame = add_zero_carryovers_where_absent(frame)
     # `decedent_flag` is zero because Tax-Data has no decedents: every record
     # is alive at the start of the year, and the estate side works in expected
     # deaths.
@@ -383,7 +405,8 @@ def read_bridge_year_columns(
 
     Reads the file's schema only, not its rows. Columns no part of the model
     reads (`NEVER_READ_COLUMNS`) are left out of both lists. Text columns are
-    not copied into a run's population.
+    not copied into a run's population. A capital loss carryover the file does
+    not have is listed as numeric; `read_bridge_year_arrays` reads it as zero.
     """
     schema = pq.read_schema(bridge_year_path(bridge_root, year))
     numeric: list[str] = []
@@ -395,6 +418,7 @@ def read_bridge_year_columns(
             text.append(field.name)
         else:
             numeric.append(field.name)
+    numeric += [name for name in LOSS_CARRYOVER_COLUMNS if name not in schema.names]
     return tuple(numeric), tuple(text)
 
 
@@ -410,9 +434,19 @@ def read_bridge_year_arrays(
     `MISSING_WHOLE_NUMBER` where the file has no value. Every other numeric,
     category, or true/false column becomes float64, with a missing value kept
     as NaN. Text columns are named in the second return value and are not
-    copied into the model's population.
+    copied into the model's population. A capital loss carryover the file does
+    not have comes back as zero (`LOSS_CARRYOVER_COLUMNS`).
     """
-    table = pq.read_table(bridge_year_path(bridge_root, year), columns=columns)
+    path = bridge_year_path(bridge_root, year)
+    in_file = set(pq.read_schema(path).names)
+    absent_carryovers = [
+        name
+        for name in LOSS_CARRYOVER_COLUMNS
+        if name not in in_file and (columns is None or name in columns)
+    ]
+    if columns is not None:
+        columns = [name for name in columns if name not in absent_carryovers]
+    table = pq.read_table(path, columns=columns)
     arrays: dict[str, np.ndarray] = {}
     text_columns: list[str] = []
     for name in table.column_names:
@@ -428,4 +462,6 @@ def read_bridge_year_arrays(
             if is_narrow_whole_number_column(name):
                 values = narrow_whole_numbers(name, values)
             arrays[name] = values
+    for name in absent_carryovers:
+        arrays[name] = np.zeros(table.num_rows)
     return arrays, tuple(text_columns)

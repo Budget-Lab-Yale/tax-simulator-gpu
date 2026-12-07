@@ -431,6 +431,8 @@ def filer_and_expanded_income(records: Records) -> dict[str, Array]:
     Expanded income is the distribution tables' income measure: gross realized
     income before any deduction, plus the employer's share of payroll tax,
     plus the pass-through income that the SALT workaround moved off the return.
+    Capital gains enter as this year's net gains, before capital losses
+    carried over from earlier years.
 
     A simple filer is one whose return the IRS could plausibly pre-fill:
     no itemizing and nothing but wages and Social Security.
@@ -480,6 +482,10 @@ def filer_and_expanded_income(records: Records) -> dict[str, Array]:
         & (records["gross_pens_dist"] == 0)
         & (records["kg_st"] == 0)
         & (records["kg_lt"] == 0)
+        # A capital loss carried over from earlier years is claimed on
+        # Schedule D even in a year with no sales.
+        & (records["kg_st_carryover"] == 0)
+        & (records["kg_lt_carryover"] == 0)
         & (records["other_gains"] == 0)
         & (records["alimony"] == 0)
         & (records["sole_prop1"] + records["sole_prop2"] == 0)

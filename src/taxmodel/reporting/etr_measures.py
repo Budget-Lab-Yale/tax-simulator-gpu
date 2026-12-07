@@ -71,7 +71,9 @@ ACCRUAL_COLUMNS: tuple[str, ...] = (
 DEFINED_CONTRIBUTION_BALANCE_COLUMN = "value.dc"
 DEFINED_BENEFIT_BALANCE_COLUMN = "value.db"
 
-# Short-term gains, long-term gains and capital gain distributions.
+# This year's short-term and long-term capital gains (long-term with capital
+# gain distributions), before losses carried over from earlier years, and
+# other gains (Form 4797).
 REALIZED_GAIN_COLUMNS: tuple[str, ...] = ("kg_st", "kg_lt", "other_gains")
 
 IRA_DISTRIBUTION_COLUMN = "txbl_ira_dist"

@@ -216,6 +216,9 @@ def apply_salt_workaround(frame: Mapping[str, Array], valid: Array) -> dict[str,
     income = part + scorp
     for name in SALT_OTHER_INCOME_COLUMNS:
         income = income + frame[name]
+    # State income tax follows the federal return, where capital losses
+    # carried over from earlier years reduce this year's gains.
+    income = income - frame["kg_st_carryover"] - frame["kg_lt_carryover"]
 
     positive_income = income > 0
     denominator = jnp.where(positive_income, income, 1.0)

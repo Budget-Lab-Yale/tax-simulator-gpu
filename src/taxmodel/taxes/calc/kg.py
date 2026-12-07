@@ -30,8 +30,11 @@ def calc_kg(
 ) -> dict[str, Array]:
     """Schedule D: the capital gain that reaches AGI, and the preferred part.
 
-    Net capital gain -- the amount that gets the preferred rates -- is the
-    smaller of the net long-term gain and the overall net gain, floored at
+    `kg_st` and `kg_lt` are this year's short-term and long-term net gains.
+    A loss carried over from earlier years is subtracted from this year's net
+    of the same term before the two terms are netted, as on Schedule D lines 6
+    and 14. Net capital gain -- the amount that gets the preferred rates -- is
+    the smaller of the net long-term gain and the overall net gain, floored at
     zero. What reaches AGI is the overall net, with a net loss limited to the
     statutory annual deduction ($3,000 under current law).
 
@@ -64,16 +67,18 @@ def calc_kg(
         inflation_adjustment,
     )
     kg_lt_adjusted = records["kg_lt"] - inflation_adjustment
-    net_gain = records["kg_st"] + kg_lt_adjusted
+    short_term_net = records["kg_st"] - records["kg_st_carryover"]
+    long_term_net = kg_lt_adjusted - records["kg_lt_carryover"]
+    net_gain = short_term_net + long_term_net
     txbl_kg = floored_at(net_gain, -law.kg_loss_limit)
     # A household with exactly zero net gain is treated as having a gain, so the
     # exclusion applies. The amount is zero either way; only the slope differs.
     txbl_kg = jnp.where(txbl_kg >= 0, txbl_kg * (1.0 - law.kg_excl_rate), txbl_kg)
     # Which of the two amounts is written as the capped one decides the slope
-    # when a household has exactly zero short-term gain, which is the common
+    # when a household has exactly zero short-term net, which is the common
     # case. Written this way, one more dollar of short-term gain leaves the
     # preferred amount at the long-term figure, where it belongs.
     return {
-        "kg_pref": floored_at(capped_at(net_gain, kg_lt_adjusted), 0.0),
+        "kg_pref": floored_at(capped_at(net_gain, long_term_net), 0.0),
         "txbl_kg": txbl_kg,
     }

@@ -222,7 +222,8 @@ def test_a_refundable_credit_makes_a_nonfiler_a_filer():
             "wages_base1", "wages_base2", "tips1", "tips2", "ot1", "ot2",
             "trad_contr_er1", "trad_contr_er2", "txbl_int", "exempt_int",
             "div_ord", "div_pref", "state_ref", "txbl_ira_dist", "gross_pens_dist",
-            "kg_st", "kg_lt", "other_gains", "alimony", "sole_prop1", "sole_prop2",
+            "kg_st", "kg_lt", "kg_st_carryover", "kg_lt_carryover", "other_gains",
+            "alimony", "sole_prop1", "sole_prop2",
             "sch_e", "farm1", "farm2", "gross_ss", "ui", "other_inc",
             "salt_workaround_part",
             "salt_workaround_scorp", "liab_pr_er", "itemizing", "tip_ded",
@@ -238,6 +239,32 @@ def test_a_refundable_credit_makes_a_nonfiler_a_filer():
     # All three have nothing but wages and do not itemize, so all three are
     # returns the IRS could pre-fill -- but only for someone who files.
     np.testing.assert_array_equal(out["simple_filer"], [1, 1, 1])
+
+
+def test_a_capital_loss_carryover_means_a_schedule_d():
+    # A filer whose only capital item is a loss carried over from earlier
+    # years claims it on Schedule D, so the return is not a simple one.
+    # Expanded income counts this year's gains, so the carryover leaves it
+    # alone.
+    columns = {
+        name: jnp.zeros(2)
+        for name in (
+            "wages_base1", "wages_base2", "tips1", "tips2", "ot1", "ot2",
+            "trad_contr_er1", "trad_contr_er2", "txbl_int", "exempt_int",
+            "div_ord", "div_pref", "state_ref", "txbl_ira_dist", "gross_pens_dist",
+            "kg_st", "kg_lt", "kg_lt_carryover", "other_gains", "alimony",
+            "sole_prop1", "sole_prop2", "sch_e", "farm1", "farm2", "gross_ss", "ui",
+            "other_inc", "salt_workaround_part", "salt_workaround_scorp",
+            "liab_pr_er", "itemizing", "tip_ded", "ot_ded", "auto_int_ded",
+            "become_filer_ctc", "become_filer_rebate",
+        )
+    }
+    columns["filer"] = jnp.ones(2)
+    columns["wages_base1"] = jnp.array([50_000.0, 50_000.0])
+    columns["kg_st_carryover"] = jnp.array([0.0, 8_000.0])
+    out = statutory_order.filer_and_expanded_income(columns)
+    np.testing.assert_array_equal(out["simple_filer"], [1, 0])
+    np.testing.assert_allclose(out["expanded_inc"], [50_000.0, 50_000.0])
 
 
 # --------------------------------------------------------------------------

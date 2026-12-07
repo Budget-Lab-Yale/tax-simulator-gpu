@@ -82,6 +82,10 @@ FRAME_STEP_RECORD_COLUMNS: tuple[str, ...] = (
     "gross_ss",
     "kg_lt",
     "kg_lt_years_held",
+    # Capital losses carried over from earlier years, which the state tax
+    # workaround subtracts from this year's gains.
+    "kg_st_carryover",
+    "kg_lt_carryover",
     "q_death1",
     "q_death2",
     "salt_inc_sales",

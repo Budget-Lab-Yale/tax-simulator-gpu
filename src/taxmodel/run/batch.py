@@ -9,7 +9,8 @@ same id, with every column the chain computes.
     python -m taxmodel.run.batch --records in.parquet --year 2019 --out out.parquet
 
 Steps, all the model's own code:
-1. the records are checked for every column the chain and the frame steps read;
+1. the records are checked for every column the chain and the frame steps read, after a zero column is added for
+   each capital loss carryover the file does not have (as for a production Tax-Data file);
 2. the overlapping wage columns are split and the random draws keyed by record id are attached, as the Tax-Data
    bridge does for a production run (with --zero-draws every draw is zero instead);
 3. the year's law is compiled from the default law folder (or the alternative named) with the price indexes of the
@@ -150,7 +151,7 @@ def main(argv=None) -> None:
     seed = prepare.DEFAULT_SEED if a.seed is None else a.seed
     print(f"taxmodel from {where}; jax {jax.__version__} on {jax.devices()}", flush=True)
 
-    frame = pd.read_parquet(a.records)
+    frame = prepare.add_zero_carryovers_where_absent(pd.read_parquet(a.records))
     n = len(frame)
     if "id" not in frame or not frame["id"].is_unique:
         raise ValueError(f"{a.records}: the id column is missing or not unique")

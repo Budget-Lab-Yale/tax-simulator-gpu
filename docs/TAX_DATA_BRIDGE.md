@@ -59,6 +59,10 @@ Everything that is true of a vintage regardless of any scenario:
 - **The random draws.** They are a deterministic function of household
   id, purpose, and seed — the same numbers in every run by design —
   so they are data, and they belong in the parquet columns.
+- **Zero capital loss carryovers** for a vintage without the columns
+  `kg_st_carryover` and `kg_lt_carryover` (production Tax-Data). A bridge
+  file converted before the columns existed is read the same way
+  (`frame/prepare.LOSS_CARRYOVER_COLUMNS`).
 
 ## What stays in the model, on purpose
 

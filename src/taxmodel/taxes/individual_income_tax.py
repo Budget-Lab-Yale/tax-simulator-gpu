@@ -139,6 +139,8 @@ CONTINUOUS_TAX_INPUTS = (
     "other_gains",
     "kg_st",
     "kg_lt",
+    "kg_st_carryover",
+    "kg_lt_carryover",
     "kg_lt_basis",
     "kg_lt_cpi_ratio",
     "kg_1250",
