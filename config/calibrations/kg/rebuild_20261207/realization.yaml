@@ -1,0 +1,59 @@
+# Generated file -- written by the calibrate command, not by hand.
+#
+# The two calibrated response parameters of the capital gains model and the
+# record of the solve that produced them. `taxmodel-calibrate` rewrites the
+# whole file; manual edits are lost on the next calibration run.
+#
+# A scenario reads these values by binding `kg_dynamics: realization:` in its
+# behavior leg. A parameter sweep binds a separate file of the same shape.
+#
+# Each parameter entry records the upstream data vintages it was fitted under
+# in `derived_under`. The top-level `derivation` block records the targets
+# file, target values, achieved moments, git commit, date, and solver notes.
+# To change a target, edit the targets file and run `taxmodel-calibrate`.
+
+_channel:
+  role: state
+
+eta:
+  value: 5.679775158039737
+  kind: calibrated
+  set: '2026-12-16'
+  target: Curvature of the nontax benefit of selling in the age and gain-share
+    selling choice. Fitted by the calibrate command so that a permanent 5% rise
+    in every gains rate lowers realizations 10 years on by the declared permanent
+    realization elasticity of -0.6, converted through the 0.238 top-rate divisor,
+    with the timeable share fitted at the same time to the transitory target.
+    Future values are discounted at the nominal ten-year Treasury rate.
+  derived_under:
+    tax_data: 2026120716_rebuild_fullrun
+    macro_projections: '2026110912'
+  invalidated_by: []
+  rederive: taxmodel-calibrate
+
+timeable_share:
+  value: 0.2528342694847049
+  kind: calibrated
+  set: '2026-12-16'
+  target: 'The share of a year''s realizations that can be moved between years.
+    Fitted by the calibrate command, together with the elasticity, to a transitory
+    realization elasticity of 1.2: a rate increase people see coming pulls realizations
+    forward, and the response is read in the year the increase is announced.'
+  derived_under:
+    tax_data: 2026120716_rebuild_fullrun
+    macro_projections: '2026110912'
+  invalidated_by: []
+  rederive: taxmodel-calibrate
+
+derivation:
+  derived_from: config/calibrations/kg/targets.yaml
+  targets:
+    permanent_realization_elasticity: -0.6
+    transitory_realization_elasticity: 1.2
+  achieved_moments:
+    permanent_realization_elasticity: -0.6002625482909674
+    transitory_realization_elasticity: 1.1998492356238277
+  git_commit: 3dba7683ee5386a49b6b19bc30640f3496d362b3
+  date: '2026-12-16'
+  notes: Newton's method converged in 1 step; the furthest a moment finished from
+    its target was 0.000263.
