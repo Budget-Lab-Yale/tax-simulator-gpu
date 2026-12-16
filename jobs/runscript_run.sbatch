@@ -6,7 +6,8 @@
 #SBATCH --partition=gpu_h200
 #SBATCH --gres=gpu:h200:1
 #SBATCH --time=04:00:00
-#SBATCH --cpus-per-task=8
+# The partition allows at most six CPUs per GPU.
+#SBATCH --cpus-per-task=6
 #SBATCH --mem=240G
 #SBATCH --output=/nfs/roberts/scratch/pi_nrs36/jar335/slurm_logs/runscript_run_%j.log
 
@@ -38,9 +39,13 @@ fi
 cd "$CHECKOUT"
 export PATH="$HOME/.local/bin:$PATH"
 
-# The shared environment supplies the approved dependencies. PYTHONPATH puts
-# the named checkout's source ahead of the checkout that owns the environment.
-PYTHON=/nfs/roberts/project/pi_nrs36/jar335/Repositories/tax-simulator-gpu/.venv/bin/python
+# The checkout's own environment is used if `uv sync` has made one there. A
+# checkout without one, such as a git worktree, uses the main checkout's.
+# PYTHONPATH puts the named checkout's source first in either case.
+PYTHON="$CHECKOUT/.venv/bin/python"
+if [ ! -x "$PYTHON" ]; then
+  PYTHON=/nfs/roberts/project/pi_nrs36/jar335/Repositories/tax-simulator-gpu/.venv/bin/python
+fi
 export PYTHONPATH="$CHECKOUT/src${PYTHONPATH:+:$PYTHONPATH}"
 # Unbuffered output, so a job that dies part-way still logs its traceback.
 export PYTHONUNBUFFERED=1

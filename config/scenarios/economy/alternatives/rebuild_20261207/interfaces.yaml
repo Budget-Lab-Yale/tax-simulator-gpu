@@ -1,0 +1,17 @@
+# The Tax-Data rebuild installed 7 December 2026, converted by the bridge for
+# 2024-2056. Every row of a runscript, the baseline included, has to name this
+# folder in its economy column, because all scenarios in a run read the same
+# microdata.
+tax_data_vintage:
+  value: '2026120716_rebuild_fullrun'
+  kind: structural
+  note: Tax-Data rebuild of 7 December 2026, years 2024-2056.
+
+# The heir publication is matched to households by the record ids of the older
+# Tax-Data files, which the rebuild's records do not carry. Naming a vintage
+# that does not exist turns the heir data off. It is used only to place estate
+# tax on heirs in the distribution table.
+estate_tax_distribution_vintage:
+  value: 'no_heir_data'
+  kind: structural
+  note: No publication has this name, so the run has no heir data.

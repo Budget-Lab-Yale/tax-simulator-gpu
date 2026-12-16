@@ -16,3 +16,8 @@ Every job finds Python the same way: the main checkout's `.venv`
 supplies the approved dependencies, and `PYTHONPATH` puts the submitted
 worktree's `src/` ahead of it, so a job can run against work that is
 not on master yet.
+
+`runscript_run.sbatch`, the job `taxmodel-run --slurm` submits, uses the
+submitted checkout's own `.venv` when there is one. Someone working from
+their own clone needs this, because the main checkout's `.venv` depends on
+a Python installation in a private home directory.
