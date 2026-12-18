@@ -911,6 +911,12 @@ class GroupPrograms:
         need_year = self.compiled is None and (not short_pass or need_reports)
         if not (need_year or need_rates or need_reports):
             return
+        if need_rates:
+            print(
+                "Experimental seven-world run. The shorter first pass can change "
+                "marginal rates, counts and receipts on CPU. Set "
+                "TAXMODEL_SEVEN_WORLDS=off to use the full pass."
+            )
 
         # Every lane in the group has the same shapes and dtypes.
         tracing_lanes = [in_group[0]] * scenarios_per_program

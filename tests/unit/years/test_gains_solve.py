@@ -458,7 +458,9 @@ def test_the_rate_pass_can_compile_reports_without_forming_them(monkeypatch, sho
 
 
 @pytest.mark.parametrize("short_pass", [False, True])
-def test_reuse_of_the_two_passes_depends_on_the_shape_of_the_year(monkeypatch, short_pass):
+def test_reuse_of_the_two_passes_depends_on_the_shape_of_the_year(
+    monkeypatch, short_pass, capsys
+):
     monkeypatch.setenv("TAXMODEL_SEVEN_WORLDS", "on" if short_pass else "off")
     program = _a_gains_program()
     cache: dict = {}
@@ -472,6 +474,7 @@ def test_reuse_of_the_two_passes_depends_on_the_shape_of_the_year(monkeypatch, s
     assert again.counters.programs_compiled == 0
     repeated_rates = _run_the_batch_runner(program, rates_only=True, cache=cache)
     assert repeated_rates.counters.programs_compiled == 0
+    assert capsys.readouterr().out.count("Experimental seven-world run") == int(short_pass)
     for year in YEARS:
         np.testing.assert_array_equal(
             again.runs["scenario"]
