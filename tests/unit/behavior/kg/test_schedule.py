@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -334,6 +335,22 @@ def test_a_reform_announced_early_pulls_realizations_forward():
     # lower rate.
     assert np.all(shift[1, :] > 0.0)
     assert np.all(shift[2, :] < 0.0)
+
+
+def test_batched_retiming_preserves_every_age_and_scenario():
+    """Distinct amounts locate any mixup of the year, age or scenario axes."""
+    amounts = jnp.arange(1, 2 * 30 * 63 + 1, dtype=jnp.float64).reshape(2, 30, 63)
+    changes = jnp.zeros_like(amounts).at[1, 12, :].set(0.1)
+
+    def retime(realizations, rates):
+        return timing.build_retiming_overlay(realizations, rates, 1.0, 0.05, 1)
+
+    result = jax.jit(jax.vmap(retime))(amounts, changes)
+    expected = np.array(amounts)
+    # The two neighboring years tie, so the earlier year receives the bucket.
+    expected[1, 11] += expected[1, 12]
+    expected[1, 12] = 0.0
+    np.testing.assert_array_equal(result.moveable_reform, expected)
 
 
 def test_unchanged_law_retimes_nothing():

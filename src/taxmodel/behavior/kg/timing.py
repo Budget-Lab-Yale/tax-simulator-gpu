@@ -146,13 +146,10 @@ def build_retiming_overlay(
 
     years = jnp.arange(n_years)[:, None]
     ages = jnp.arange(n_ages)[None, :]
-    moveable_reform = (
-        jnp.zeros_like(moveable_baseline)
-        .at[years, ages]
-        .add(moveable_baseline - moved)
-        .at[years + chosen_offset, ages]
-        .add(moved)
-    )
+    # The part that stays is already in its destination cell.
+    moveable_reform = (moveable_baseline - moved).at[
+        years + chosen_offset, ages
+    ].add(moved)
 
     return RetimingOverlay(
         moveable_baseline=moveable_baseline,
