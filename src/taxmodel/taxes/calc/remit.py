@@ -8,6 +8,10 @@ from taxmodel.taxes.calc._corners import capped_at, floored_at
 
 Array = jnp.ndarray
 
+# One millionth of a dollar per return. When both income amounts are this
+# close to zero, rounding alone can move a whole payment to filing season.
+ZERO_INCOME_TOLERANCE = 1e-6
+
 
 def remit_taxes(records: Mapping[str, Array]) -> dict[str, Array]:
     """Allocate income-tax, credit, and payroll payments to remittance lines.
@@ -27,8 +31,11 @@ def remit_taxes(records: Mapping[str, Array]) -> dict[str, Array]:
         + jnp.asarray(records["div_pref"])
         + jnp.asarray(records["txbl_kg"])
     )
+    both_near_zero = (jnp.abs(agi) < ZERO_INCOME_TOLERANCE) & (
+        jnp.abs(nonwithheld_income) < ZERO_INCOME_TOLERANCE
+    )
     nonwithheld_share = jnp.where(
-        agi == 0,
+        (agi == 0) | both_near_zero,
         0.0,
         capped_at(floored_at(nonwithheld_income / agi, 0.0), 1.0),
     )
