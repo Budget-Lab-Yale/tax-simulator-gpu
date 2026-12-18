@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import jax.numpy as jnp
 
+from taxmodel.taxes import MINIMUM_COUNTED_DOLLARS
 from taxmodel.taxes.calc._corners import capped_at
 
 Array = jnp.ndarray
@@ -91,7 +92,8 @@ def calc_liab(records: Mapping[str, Array], law: LiabilityLaw) -> dict[str, Arra
     # filing-burden statistic. Repayments of the premium tax credit are
     # negative, so the test is on the size of the credit either way.
     def claimed(amount: Array) -> Array:
-        return (jnp.abs(amount) >= 0.01).astype(count_dtype)  # tie: counting test, cast to an integer, so no derivative flows through it
+        counted = jnp.abs(amount) >= MINIMUM_COUNTED_DOLLARS  # tie: this is an integer count
+        return counted.astype(count_dtype)
 
     number_of_credits = (
         jnp.zeros_like(records["liab_bc"], dtype=count_dtype)

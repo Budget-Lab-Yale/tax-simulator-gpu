@@ -31,9 +31,11 @@ def remit_taxes(records: Mapping[str, Array]) -> dict[str, Array]:
         + jnp.asarray(records["div_pref"])
         + jnp.asarray(records["txbl_kg"])
     )
-    both_near_zero = (jnp.abs(agi) < ZERO_INCOME_TOLERANCE) & (
-        jnp.abs(nonwithheld_income) < ZERO_INCOME_TOLERANCE
-    )
+
+    def negligible(amount: Array) -> Array:
+        return jnp.abs(amount) < ZERO_INCOME_TOLERANCE  # tie: only selects the payment date
+
+    both_near_zero = negligible(agi) & negligible(nonwithheld_income)
     nonwithheld_share = jnp.where(
         (agi == 0) | both_near_zero,
         0.0,

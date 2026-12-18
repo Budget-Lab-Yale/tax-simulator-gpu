@@ -500,7 +500,8 @@ def filer_and_expanded_income(records: Records) -> dict[str, Array]:
         records["ot_ded"],
         records["auto_int_ded"],
     ):
-        simple_filer = simple_filer & (jnp.abs(amount) < MINIMUM_COUNTED_DOLLARS)
+        below_cent = jnp.abs(amount) < MINIMUM_COUNTED_DOLLARS  # tie: reporting flag only
+        simple_filer = simple_filer & below_cent
     produced = {
         "filer_recomputed": filer_recomputed,
         "expanded_inc": expanded_inc,
