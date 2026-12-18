@@ -390,13 +390,14 @@ def _run_group(
     )
     host_memory.note("after the frozen gains pass")
 
-    # The first execution. Gains scenarios run with the frozen tables solved
-    # and the behavioral tables at the do-nothing values. It is run for the
-    # per-household rate columns the host-side selling solve reads: the second
-    # execution reproduces every world whose numbers are reported, so this one
-    # forms no totals and no tables. Other scenarios run only this execution
-    # and it forms everything.
-    with timed("the first execution, compiles included"):
+    # The selling schedule's input shapes are known before the first pass
+    # measures the rates. On a GPU, compile it alongside the annual model.
+    overlap = solve_group is not None and device.population_stays_resident()
+    with timed("the first execution, compiles included"), ThreadPoolExecutor(
+        max_workers=1
+    ) as compiler:
+        if overlap:
+            schedules = compiler.submit(gains_solve.compile_behavioral_schedules, solve_group)
         first = _run_the_years(
             [
                 batch_scenario(
@@ -413,12 +414,15 @@ def _run_group(
             size,
             program_cache=program_cache,
             rates_only=bool(gains),
+            compile_reports=overlap,
         )
+        if overlap:
+            schedules.result()
     host_memory.note("after the first execution", trim=True)
     per_call = [first.counters]
     final_runs = dict(first.runs)
 
-    # For a gains group, the selling choice is solved on the host from the
+    # For a gains group, the selling choice is solved from the
     # exported rates and the same compiled program runs again with the
     # behavioral tables filled in. The second execution's conventional world
     # is the answer. Its other worlds do not read the behavioral tables and
@@ -499,13 +503,16 @@ def _run_the_years(
     *,
     program_cache: dict[Any, Any],
     rates_only: bool = False,
+    compile_reports: bool = False,
     keep_gains_rates: bool = True,
 ) -> loop.BatchRun:
     """One execution of the projection years for this group (`years/loop.py`).
 
     With ``rates_only`` the years run for the capital-gains rate exports alone
-    and no reported number is formed. With ``keep_gains_rates=False`` a full
-    pass skips copying the rate exports back to the host.
+    and no reported number is formed. ``compile_reports`` lets this pass
+    prepare the programs a later full pass needs. With
+    ``keep_gains_rates=False`` a full pass skips copying rate exports back to
+    the host.
     """
     return loop.run_scenarios(
         partition.population,
@@ -516,6 +523,7 @@ def _run_the_years(
         program_cache=program_cache,
         scenarios_per_program=size,
         rates_only=rates_only,
+        compile_reports=compile_reports,
         keep_gains_rates=keep_gains_rates,
     )
 

@@ -12,8 +12,8 @@ time.
 
 **Compiled programs.** A year is ``jax.vmap`` over the one-year step with a
 scenario axis added, then ``jax.jit``. The population totals and the three
-reported table families are compiled as their own programs after the year.
-Every compile is timed.
+reported table families are compiled from the shapes of the annual outputs.
+On GPU that work can overlap compilation of the year itself.
 
 **Memory measurement.** A GPU reports its limit, its use and its high-water
 mark; the CPU backend reports nothing, so an assumed host budget stands in. A
@@ -29,6 +29,7 @@ import functools
 import math
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -344,13 +345,12 @@ def _compile_reports(
 ) -> _ReportPrograms:
     """Compile the three report programs on this year's columns.
 
-    The heir allocation is compiled and run first because the distribution
-    table takes its result as an argument.
+    The distribution table needs the shape of the heir allocation. The
+    actual allocation is only needed when the reports run.
     """
-    tax_at_death = (
-        programs.tax_at_death.lower(columns, prepared.heirs, population).compile()
-    )
-    at_death = tax_at_death(columns, prepared.heirs, population)
+    lowered = programs.tax_at_death.lower(columns, prepared.heirs, population)
+    at_death = lowered.out_info
+    tax_at_death = lowered.compile()
     return _ReportPrograms(
         tax_at_death=tax_at_death,
         distribution_table=programs.distribution_table.lower(
@@ -868,18 +868,12 @@ class GroupPrograms:
 
     A group is the scenarios that share one `loop.ScenarioProgram`. Its
     projection year is compiled here, once, at ``scenarios_per_program``
-    lanes, unless an earlier call left it in the caller's program cache. The
-    population totals and the three reported table programs are compiled on
-    the first year's columns, inside the pass through the years.
+    lanes, unless an earlier call left it in the caller's program cache.
 
-    The cache entry is written as soon as the year program exists and is
-    written again when the totals and the reported tables are compiled. A pass
-    that only exports the capital-gains rates never compiles those four, so the
-    entry it leaves holds the year program alone and the next pass compiles the
-    rest. The group's counters
-    (`loop.SwitchGroupCounters`) are the number of programs this call
-    compiled, the seconds spent compiling, and the seconds the device spent
-    running.
+    The totals and three report programs depend only on the shapes of
+    the annual outputs. On a GPU we compile them alongside the year when
+    a full pass is planned. A standalone rates-only request skips them.
+    A later full pass can use the cached year's output shapes to build them.
 
     The cache key uses the fixed lane count, not this call's scenario count,
     so a later call with fewer scenarios finds the same entry.
@@ -893,6 +887,7 @@ class GroupPrograms:
         requested_years: tuple[int, ...],
         scenarios_per_program: int,
         program_cache: dict | None,
+        compile_reports: bool = False,
     ) -> None:
         self.run = run
         self.program = program
@@ -906,35 +901,54 @@ class GroupPrograms:
         self.compiled_totals = None if cached is None else cached[1]
         self.compiled_reports = None if cached is None else cached[2]
         self.totals_layout = None if cached is None else cached[3]
-        if self.compiled is None:
-            # Tracing reads shapes and dtypes only, and every lane in a group
-            # shares its shapes, so any lane serves.
-            tracing_lanes = [in_group[0]] * scenarios_per_program
-            with _timed_compile(
-                f"one projection year for {scenarios_per_program} scenario(s) "
-                f"(switch fingerprint {program.switch_fingerprint})"
-            ) as timer:
-                self.compiled = (
-                    _compiled_year(program)
-                    .lower(
-                        *run.one_years_inputs(
-                            tracing_lanes,
-                            _lanes_side_by_side(tracing_lanes),
-                            0,
-                            stack_lanes([lane.initial_state for lane in tracing_lanes]),
-                            run.read_population_year(0),
-                        ).year_arguments
-                    )
-                    .compile()
-                )
-            self.compile_seconds = timer.seconds
-            self.programs_compiled = 1
-            self.store_in_the_cache()
-            # The totals program is compiled in the pass, on the first year's
-            # columns, and counted in the same two numbers.
-        else:
-            self.compile_seconds = 0.0
-            self.programs_compiled = 0
+        self.compile_seconds = 0.0
+        self.programs_compiled = 0
+        need_reports = compile_reports and self.compiled_reports is None
+        if self.compiled is not None and not need_reports:
+            return
+
+        # Every lane in the group has the same shapes and dtypes.
+        tracing_lanes = [in_group[0]] * scenarios_per_program
+        with _timed_compile(
+            f"programs for {scenarios_per_program} scenario(s) "
+            f"(switch fingerprint {program.switch_fingerprint})"
+        ) as timer:
+            raw = run.read_population_year(0)
+            sample = run.one_years_inputs(
+                tracing_lanes,
+                _lanes_side_by_side(tracing_lanes),
+                0,
+                stack_lanes([lane.initial_state for lane in tracing_lanes]),
+                raw,
+            )
+            if self.compiled is None:
+                lowered = _compiled_year(program).lower(*sample.year_arguments)
+                self.programs_compiled = 1
+                if need_reports and has_its_own_device_memory(run.device):
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        annual = pool.submit(lowered.compile)
+                        self.compile_for_reporting(lowered.out_info[1], sample, raw)
+                        self.compiled = annual.result()
+                else:
+                    self.compiled = lowered.compile()
+            if need_reports and self.compiled_reports is None:
+                self.compile_for_reporting(self.compiled.out_info[1], sample, raw)
+        self.compile_seconds = timer.seconds
+        self.store_in_the_cache()
+
+    def compile_for_reporting(self, outputs, sample, raw) -> None:
+        """Prepare the totals and tables for this family's full pass."""
+        columns = outputs.reported_columns_by_cell
+        population = device_sums.population_columns_for_totals(raw)
+        self.compiled_totals = _compiled_totals().lower(columns, population).compile()
+        self.totals_layout = totals_layout(_one_lanes_shapes(columns), population)
+        self.compiled_reports = _compile_reports(
+            _compiled_reports(),
+            outputs.report_columns,
+            sample,
+            device_sums.population_columns_for_reports(raw),
+        )
+        self.programs_compiled += 1 + len(self.compiled_reports)
 
     def store_in_the_cache(self) -> None:
         """Put the programs compiled so far into the caller's program cache."""
@@ -950,9 +964,8 @@ class GroupPrograms:
         """The sum of the compiled programs' reported memory needs.
 
         The year program's outputs are still alive while the other four run,
-        so the sum is the amount that has to fit. A pass that only exports the
-        capital-gains rates compiles the year program alone, and only that
-        program's demand is counted.
+        so the sum is the amount that has to fit. A standalone rates-only
+        pass needs just the year program.
         """
         year = program_demand_bytes(self.compiled)
         totals = (
@@ -1069,26 +1082,10 @@ class PassThroughTheYears:
     def form_the_totals(self, outputs: one_year.YearOutputs, raw_year: dict) -> dict:
         """The population totals, in their own program, from the year's columns.
 
-        The columns stay on the device. The first year compiles the program.
+        The columns stay on the device.
         """
         programs = self.programs
         population = device_sums.population_columns_for_totals(raw_year)
-        if programs.compiled_totals is None:
-            with _timed_compile(
-                f"the population totals for {programs.scenarios_per_program} "
-                "scenario(s)"
-            ) as timer:
-                programs.compiled_totals = (
-                    _compiled_totals()
-                    .lower(outputs.reported_columns_by_cell, population)
-                    .compile()
-                )
-                programs.totals_layout = totals_layout(
-                    _one_lanes_shapes(outputs.reported_columns_by_cell), population
-                )
-            programs.compile_seconds += timer.seconds
-            programs.programs_compiled += 1
-            programs.store_in_the_cache()
         started = time.perf_counter()
         totals = programs.compiled_totals(
             outputs.reported_columns_by_cell, population
@@ -1102,25 +1099,10 @@ class PassThroughTheYears:
     ) -> dict:
         """The reported tables, each in its own program.
 
-        The columns stay on the device. The first year compiles the programs
-        and writes them into the caller's program cache.
+        The columns stay on the device.
         """
         programs = self.programs
         population = device_sums.population_columns_for_reports(raw_year)
-        if programs.compiled_reports is None:
-            with _timed_compile(
-                "the three reported table programs for "
-                f"{programs.scenarios_per_program} scenario(s)"
-            ) as timer:
-                programs.compiled_reports = _compile_reports(
-                    _compiled_reports(),
-                    outputs.report_columns,
-                    inputs,
-                    population,
-                )
-            programs.compile_seconds += timer.seconds
-            programs.programs_compiled += len(_ReportPrograms._fields)
-            programs.store_in_the_cache()
         started = time.perf_counter()
         reports = _run_reports(
             programs.compiled_reports,

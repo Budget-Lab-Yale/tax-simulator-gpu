@@ -1,18 +1,18 @@
-"""The host-side capital-gains solve that runs between the two executions of the year loop.
+"""The capital-gains solve between the two executions of the year loop.
 
 A household's choice of how much gain to realize depends on the tax rates it
 will face in future years, and those rates are known only once the years have
 been simulated. So the run executes the compiled years once to export the
-rates, solves the realization choice on the host, and executes the years a
+rates, solves the realization choice, and executes the years a
 second time with the solved tables passed in as data. The applier that reads
 those tables inside the year, the pricers that export the rates, and the
 settings are in `behavior/gains/`; this module is the solve in between.
 
 The gains model decides how much of its stock of unrealized gain each age
 cell realizes, from the marginal tax rates the cell's households face under
-baseline law and under the reform. The solve runs on the host: a realization
-schedule solved backwards over ages and years, and a stock of gain stepped
-forwards.
+baseline law and under the reform. The host assembles inputs and launches
+the JAX programs on the run's device. The realization schedule is solved
+backwards over ages and years, and the stock of gain is stepped forwards.
 
 **Host, up front.** The age cells are built from the data: Tax-Data columns,
 mortality, the heir distribution, and the law's exclusions
@@ -36,7 +36,7 @@ The gains model reads each rate as an age-cell average, so the rates are
 summed into cells on the device (:func:`average_rates_into_cells`). The
 exports are weighted sums, one per age cell per year.
 
-**The host solve.** The exported sums are divided out and the realization
+**The solve between executions.** The exported sums are divided out and the realization
 choice is solved (:func:`solve_behavioral_tables_for_group`): the two selling
 choice passes, the priced tax on a deferred dollar, retiming, and the stock
 recurrence. Both legs of the selling choice are priced on the mechanical
@@ -559,6 +559,26 @@ def solve_frozen_tables_for_group(group: GainsSolveGroup) -> list[FrozenCellTabl
         )
         for position in range(n_scenarios)
     ]
+
+
+def compile_behavioral_schedules(group: GainsSolveGroup) -> None:
+    """Compile the realization choice while the projection year compiles.
+
+    JAX reuses the executable within the process when the actual prices
+    arrive. The placeholder rates supply the same shapes and dtypes.
+    """
+    prices = _stacked_prices(
+        group.calibrations,
+        [_no_cell_prices(len(group.years))] * len(group.scenario_ids),
+    )
+    many_scenarios._solve_schedules_program.lower(
+        group.shared,
+        group.laws,
+        group.cells,
+        prices,
+        frozen=False,
+        shaping=_shared_program_settings(group.calibrations),
+    ).compile()
 
 
 def solve_behavioral_tables_for_group(

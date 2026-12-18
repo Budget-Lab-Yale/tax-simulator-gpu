@@ -303,6 +303,7 @@ def run_scenarios(
     gains_cell_weights: object = None,
     program_cache: dict | None = None,
     rates_only: bool = False,
+    compile_reports: bool = False,
     keep_gains_rates: bool = True,
 ) -> BatchRun:
     """Run every scenario and return each one's results, plus the counters.
@@ -351,6 +352,10 @@ def run_scenarios(
     executions, which the host-side selling solve reads and the second
     execution then replaces.
 
+    Set ``compile_reports`` on a rates-only pass that will be followed by a
+    full pass using the same program cache. This allows the two passes to
+    share a single compilation phase. Full passes always compile reports.
+
     ``keep_gains_rates`` controls whether a full pass copies each year's
     ``gains_rate_exports`` back to the host. It defaults to true; the second
     execution of a gains group sets it to false because the host solve has
@@ -387,6 +392,7 @@ def run_scenarios(
             requested_years,
             scenarios_per_program,
             program_cache,
+            compile_reports=not rates_only or compile_reports,
         )
         host_memory.note(
             "after the year program compiles"

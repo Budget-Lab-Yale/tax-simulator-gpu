@@ -359,6 +359,7 @@ def _run_the_batch_runner(
     rates_only: bool,
     cache: dict | None = None,
     keep_gains_rates: bool = True,
+    compile_reports: bool = False,
 ):
     """One gains scenario through the batch runner, both ways."""
     from taxmodel.years import loop
@@ -379,6 +380,7 @@ def _run_the_batch_runner(
         gains_cell_weights=_FAKE_CELL_WEIGHTS,
         program_cache=cache,
         rates_only=rates_only,
+        compile_reports=compile_reports,
         keep_gains_rates=keep_gains_rates,
     )
 
@@ -429,6 +431,23 @@ def test_the_rates_only_pass_exports_the_rates_the_full_pass_does():
     assert only_rates.detail is None
     assert rates.counters.programs_compiled == 1
     assert full.counters.programs_compiled == PROGRAMS_IN_A_FULL_PASS
+
+
+def test_the_rate_pass_can_compile_reports_without_forming_them():
+    from .test_loop import assert_runs_are_identical
+
+    program = _a_gains_program()
+    cache: dict = {}
+    rates = _run_the_batch_runner(program, rates_only=True, cache=cache, compile_reports=True)
+    full = _run_the_batch_runner(program, rates_only=False, cache=cache)
+    reference = _run_the_batch_runner(program, rates_only=False)
+
+    assert rates.counters.programs_compiled == PROGRAMS_IN_A_FULL_PASS
+    assert rates.runs["scenario"].distribution_table is None
+    assert full.counters.programs_compiled == 0
+    assert_runs_are_identical(
+        full.runs["scenario"], reference.runs["scenario"], "early report compilation"
+    )
 
 
 def test_the_second_execution_reuses_the_year_the_rates_only_pass_compiled():
