@@ -39,6 +39,23 @@ fi
 cd "$CHECKOUT"
 export PATH="$HOME/.local/bin:$PATH"
 
+# XLA can compile parts of the annual program in parallel and link them
+# with nvlink. Use the CPUs Slurm assigned, including any sbatch override.
+# Leave explicit compiler settings alone.
+cpus=${SLURM_CPUS_PER_TASK:-1}
+cuda=${CUDA_HOME:-${CUDA_PATH:-${EBROOTCUDA:-}}}
+cuda=${cuda:-/apps/software/system/software/CUDA/12.9.1}
+compiler_override='--xla_gpu_(enable_llvm_module_compilation_parallelism|force_compilation_parallelism|cuda_data_dir)'
+if [[ $cpus =~ ^[1-9][0-9]*$ && $cpus -gt 1 &&
+      -x "$cuda/bin/ptxas" && -x "$cuda/bin/nvlink" &&
+      ! $cuda =~ [[:space:]] && ! ${XLA_FLAGS:-} =~ $compiler_override ]]; then
+  export PATH="$cuda/bin:$PATH"
+  XLA_FLAGS="${XLA_FLAGS:+$XLA_FLAGS }--xla_gpu_enable_llvm_module_compilation_parallelism=true"
+  XLA_FLAGS+=" --xla_gpu_force_compilation_parallelism=$cpus"
+  export XLA_FLAGS+=" --xla_gpu_cuda_data_dir=$cuda"
+  echo "Parallel GPU compilation with $cpus CPUs and CUDA at $cuda"
+fi
+
 # The checkout's own environment is used if `uv sync` has made one there. A
 # checkout without one, such as a git worktree, uses the main checkout's.
 # PYTHONPATH puts the named checkout's source first in either case.
