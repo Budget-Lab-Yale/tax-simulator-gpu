@@ -3,8 +3,10 @@
 `one_year_step` runs the baseline sweep, then the four reform worlds
 (`worlds.annual_step`: first_order, mechanical_ex_saving, mechanical,
 conventional, then the advance of the wealth stocks), and reduces them to
-the columns the run reports. A plain Python loop in `years/loop.py` drives
-the years, so each compiled program holds one year.
+the columns the run reports. `gains_rate_year_step` runs the baseline and
+mechanical worlds to produce the inputs for the capital-gains solve.
+A plain Python loop in `years/loop.py` drives the years, so each compiled
+program holds one year.
 
 The report sums taken inside the compiled year (population totals, the
 heirs' share of the taxes at death, the distribution table, and the
@@ -282,14 +284,13 @@ class YearOutputs(NamedTuple):
     gains_rate_exports: dict[str, Array]
 
 
-def baseline_year_step(
+def _baseline_taxes(
     program: ScenarioProgram,
     raw: Mapping[str, Array],
     baseline_law: object,
     year: Array,
-    heir: Mapping[str, Array],
-) -> BaselineYearOutputs:
-    """Run one year under baseline law and collect the inputs the reform worlds need."""
+) -> tuple[Mapping[str, Array], Mapping[str, Array]]:
+    """Run one year under baseline law for both passes."""
     law = law_read_for_each_household(baseline_law, raw["filing_status"])
     frame = program.frame_builder(raw, law, year, apply_adjusters=False)
     # Baseline law keeps the step-up in basis, so there is no deemed death
@@ -300,6 +301,18 @@ def baseline_year_step(
     tax_result = program.tax_calculator(frame, law)
     if program.runs_the_gains_model:
         tax_result = worlds.with_a_zero_deemed_death_tax(tax_result)
+    return frame, tax_result
+
+
+def baseline_year_step(
+    program: ScenarioProgram,
+    raw: Mapping[str, Array],
+    baseline_law: object,
+    year: Array,
+    heir: Mapping[str, Array],
+) -> BaselineYearOutputs:
+    """Run one year under baseline law and collect the inputs the reform worlds need."""
+    frame, tax_result = _baseline_taxes(program, raw, baseline_law, year)
     households = device_sums.distribution_households(raw, frame, tax_result)
     return BaselineYearOutputs(
         tax_result=tax_result,
@@ -443,6 +456,46 @@ def one_year_step(
         gains_year,
         gains_cell_weights_year,
         behavior_parameters,
+    )
+
+
+def gains_rate_year_step(
+    program: ScenarioProgram,
+    state: worlds.SimulationState,
+    raw: Mapping[str, Array],
+    reform_law: object,
+    baseline_law: object,
+    heir: Mapping[str, Array],
+    profile: wealth_state.WealthProfileYear,
+    year: Array,
+    gains_year: object,
+    gains_cell_weights_year: object,
+    behavior_parameters: object,
+) -> tuple[worlds.SimulationState, worlds.GainsRateYearOutputs]:
+    """Run baseline and mechanical for the first pass of the gains model."""
+    del heir
+    _, baseline_taxes = _baseline_taxes(program, raw, baseline_law, year)
+    return worlds.annual_step(
+        raw,
+        law_read_for_each_household(reform_law, raw["filing_status"]),
+        law_read_for_each_household(baseline_law, raw["filing_status"]),
+        baseline_taxes,
+        state,
+        profile,
+        year,
+        program.frame_builder,
+        program.tax_calculator,
+        program.price_calculator,
+        program.behavior_builder,
+        program.taxes_and_prices,
+        program.estate_calculator,
+        program.frozen_gains_builder,
+        gains_year=gains_year,
+        runs_the_gains_model=program.runs_the_gains_model,
+        gains_rate_pricers=program.gains_rate_pricers,
+        gains_cell_weights=gains_cell_weights_year,
+        behavior_parameters=behavior_parameters,
+        gains_rates_only=True,
     )
 
 

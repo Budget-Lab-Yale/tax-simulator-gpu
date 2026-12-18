@@ -17,6 +17,7 @@ from dataclasses import replace
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from taxmodel.behavior import loader
 from taxmodel.behavior.config import BehaviorLeg
@@ -433,36 +434,42 @@ def test_the_rates_only_pass_exports_the_rates_the_full_pass_does():
     assert full.counters.programs_compiled == PROGRAMS_IN_A_FULL_PASS
 
 
-def test_the_rate_pass_can_compile_reports_without_forming_them():
+@pytest.mark.parametrize("short_pass", [False, True])
+def test_the_rate_pass_can_compile_reports_without_forming_them(monkeypatch, short_pass):
     from .test_loop import assert_runs_are_identical
 
+    monkeypatch.setenv("TAXMODEL_SEVEN_WORLDS", "on" if short_pass else "off")
     program = _a_gains_program()
     cache: dict = {}
     rates = _run_the_batch_runner(program, rates_only=True, cache=cache, compile_reports=True)
     full = _run_the_batch_runner(program, rates_only=False, cache=cache)
     reference = _run_the_batch_runner(program, rates_only=False)
 
-    assert rates.counters.programs_compiled == PROGRAMS_IN_A_FULL_PASS
+    assert rates.counters.programs_compiled == PROGRAMS_IN_A_FULL_PASS + int(short_pass)
     assert rates.runs["scenario"].distribution_table is None
+    for name, expected in reference.runs["scenario"].gains_rate_exports.items():
+        np.testing.assert_array_equal(rates.runs["scenario"].gains_rate_exports[name], expected)
     assert full.counters.programs_compiled == 0
     assert_runs_are_identical(
         full.runs["scenario"], reference.runs["scenario"], "early report compilation"
     )
 
 
-def test_the_second_execution_reuses_the_year_the_rates_only_pass_compiled():
+@pytest.mark.parametrize("short_pass", [False, True])
+def test_reuse_of_the_two_passes_depends_on_the_shape_of_the_year(monkeypatch, short_pass):
+    monkeypatch.setenv("TAXMODEL_SEVEN_WORLDS", "on" if short_pass else "off")
     program = _a_gains_program()
     cache: dict = {}
     rates = _run_the_batch_runner(program, rates_only=True, cache=cache)
     full = _run_the_batch_runner(program, rates_only=False, cache=cache)
     again = _run_the_batch_runner(program, rates_only=False, cache=cache)
 
-    # The rates-only pass compiles the year alone and leaves it in the cache.
-    # The execution after it compiles the totals and the three report
-    # programs, and a third call finds all five.
+    # Only the full year can be shared with the reporting pass.
     assert rates.counters.programs_compiled == 1
-    assert full.counters.programs_compiled == PROGRAMS_IN_A_FULL_PASS - 1
+    assert full.counters.programs_compiled == PROGRAMS_IN_A_FULL_PASS - 1 + int(short_pass)
     assert again.counters.programs_compiled == 0
+    repeated_rates = _run_the_batch_runner(program, rates_only=True, cache=cache)
+    assert repeated_rates.counters.programs_compiled == 0
     for year in YEARS:
         np.testing.assert_array_equal(
             again.runs["scenario"]

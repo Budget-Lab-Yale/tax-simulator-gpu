@@ -45,6 +45,7 @@ padding lanes, and the compiled program's shape is unchanged.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -377,6 +378,7 @@ def run_scenarios(
     )
     host_memory.note("after putting the run on the device", trim=True)
 
+    short_pass = rates_only and os.environ.get("TAXMODEL_SEVEN_WORLDS") == "on"
     runs: dict[str, assemble.SimulationRun] = {}
     group_counters: list[SwitchGroupCounters] = []
     for program, positions in group_by_switches(scenarios).items():
@@ -393,6 +395,7 @@ def run_scenarios(
             scenarios_per_program,
             program_cache,
             compile_reports=not rates_only or compile_reports,
+            short_pass=short_pass and program.runs_the_gains_model,
         )
         host_memory.note(
             "after the year program compiles"

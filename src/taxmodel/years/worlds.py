@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 import jax.numpy as jnp
 from jax.tree_util import register_dataclass
@@ -120,6 +120,12 @@ class AnnualResults:
     # Each is named for the law and the frame it was measured on
     # (`behavior/gains/builders.py` defines the names). Empty for a scenario without
     # the gains model.
+    gains_rate_exports: dict[str, Array]
+
+
+class GainsRateYearOutputs(NamedTuple):
+    """The annual rates and household inputs used to solve gains behavior."""
+
     gains_rate_exports: dict[str, Array]
 
 
@@ -352,7 +358,9 @@ def annual_step(
     gains_rate_pricers: Any = None,
     gains_cell_weights: Any = None,
     behavior_parameters: Any = None,
-) -> tuple[SimulationState, AnnualResults]:
+    *,
+    gains_rates_only: bool = False,
+) -> tuple[SimulationState, AnnualResults | GainsRateYearOutputs]:
     """Compute one year: apply the carried wealth shortfalls, then advance them.
 
     ``baseline_results`` is the baseline sweep for this year, computed
@@ -377,6 +385,9 @@ def annual_step(
     compiled program. When the pricers are given, the year also prices the
     reform's gains rate on the mechanical frame before the frozen gains pass,
     which is the rate the retiming overlay reads.
+
+    With ``gains_rates_only``, the mechanical burden advances the wealth
+    stock and the year returns only the inputs for the gains solve.
     """
     # The conventional world's corporate incidence comes from the corporate
     # revenue change with the tax base eroding (``reform_law.corporate``); the
@@ -432,17 +443,18 @@ def annual_step(
     # worlds' pass subtracts it from the stock of unrealized gain. A scenario
     # with no gains model has no frozen pass (the builder is None) and these
     # three frames are the frames the frame builder made.
-    raw_frame = frame_builder(raw_arrays, reform_law, year, apply_adjusters=False)
-    if frozen_gains_builder is not None:
-        raw_frame = frozen_gains_builder(
-            raw_frame,
-            gains_year,
-            NO_PRICES,
-            NO_PRICES,
-            behavior_parameters,
-            with_corporate_markdown=False,
-        )
-    first_order = taxed(raw_frame)
+    if not gains_rates_only:
+        raw_frame = frame_builder(raw_arrays, reform_law, year, apply_adjusters=False)
+        if frozen_gains_builder is not None:
+            raw_frame = frozen_gains_builder(
+                raw_frame,
+                gains_year,
+                NO_PRICES,
+                NO_PRICES,
+                behavior_parameters,
+                with_corporate_markdown=False,
+            )
+        first_order = taxed(raw_frame)
 
     # The flows frame is built twice, once from each corporate incidence path.
     # The mechanical worlds read the fixed-base frame with the frozen pass
@@ -453,9 +465,10 @@ def annual_step(
     bare_flows_frame = frame_builder(
         raw_arrays, mechanical_law, year, apply_adjusters=True
     )
-    conventional_flows_frame = frame_builder(
-        raw_arrays, reform_law, year, apply_adjusters=True
-    )
+    if not gains_rates_only:
+        conventional_flows_frame = frame_builder(
+            raw_arrays, reform_law, year, apply_adjusters=True
+        )
 
     def with_frozen_gains(frame: Records) -> dict[str, Array]:
         """The frozen gains pass with the corporate markdown, then the
@@ -485,8 +498,9 @@ def annual_step(
     # runs the frozen gains pass on the drawn-down balance sheet, in the same
     # order as the conventional world, so the gain deemed realized at death is
     # measured after the drawdown.
-    flows_frame = with_frozen_gains(bare_flows_frame)
-    mechanical_ex_saving = taxed(flows_frame)
+    if not gains_rates_only:
+        flows_frame = with_frozen_gains(bare_flows_frame)
+        mechanical_ex_saving = taxed(flows_frame)
     # Both worlds rank households by age and wealth before the corporate
     # markdown. Each draws down its own balances within those same cells.
     wealth_cells = wealth_state.assign_cells(bare_flows_frame, profile)
@@ -505,6 +519,28 @@ def annual_step(
         baseline_results,
         profile,
     )
+
+    def export_gains_rates() -> dict[str, Array]:
+        # The gains solve prices the mechanical frame under both laws. The
+        # retiming overlay prices the reform before the frozen gains pass.
+        if gains_rate_pricers is None:
+            return {}
+        return gains_rate_pricers.year_exports(
+            cell_weights=gains_cell_weights,
+            mechanical_frame=mechanical_frame,
+            mechanical_prices_reform=mechanical_prices_reform,
+            mechanical_prices_baseline=mechanical_prices_baseline,
+            pre_injection_frame=drawn_down_frame,
+            reform_law=reform_law,
+            mechanical_results=mechanical,
+        )
+
+    if gains_rates_only:
+        return (
+            SimulationState(next_mechanical, state.conventional_wealth),
+            GainsRateYearOutputs(export_gains_rates()),
+        )
+
     mechanical_wealth_channel = wealth_history.year_wealth_channel_state(
         mechanical_frame,
         wealth_cells,
@@ -542,23 +578,7 @@ def annual_step(
     # anchored on the surviving taxpayer's liability.
     conventional = taxed(behavior_frame)
 
-    # The rates the capital-gains model's host-side solve reads out of this
-    # year, summed into age cells before they leave. Two frames carry them:
-    # the mechanical frame under both laws, and the same frame before the
-    # frozen gains pass under the reform's law alone, which feeds the retiming
-    # overlay.
-    gains_rate_exports: dict[str, Array] = {}
-    if gains_rate_pricers is not None:
-        pre_injection_frame = drawn_down_frame
-        gains_rate_exports = gains_rate_pricers.year_exports(
-            cell_weights=gains_cell_weights,
-            mechanical_frame=mechanical_frame,
-            mechanical_prices_reform=mechanical_prices_reform,
-            mechanical_prices_baseline=mechanical_prices_baseline,
-            pre_injection_frame=pre_injection_frame,
-            reform_law=reform_law,
-            mechanical_results=mechanical,
-        )
+    gains_rate_exports = export_gains_rates()
     next_conventional, _conventional_cell_inflow = _advance(
         state.conventional_wealth,
         behavior_frame,

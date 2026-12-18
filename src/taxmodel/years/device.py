@@ -149,7 +149,7 @@ def program_demand_bytes(compiled: object) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _compiled_year(program: ScenarioProgram):
+def _compiled_year(program: ScenarioProgram, *, rates_only: bool = False):
     """One projection year for a group of scenarios, ready to be compiled.
 
     ``jax.vmap`` adds the scenario axis. The population, the calendar year,
@@ -159,11 +159,12 @@ def _compiled_year(program: ScenarioProgram):
     mapped.
     """
 
+    step = one_year.gains_rate_year_step if rates_only else one_year.one_year_step
     shared = None
     per_lane = 0
     return jax.jit(
         jax.vmap(
-            functools.partial(one_year.one_year_step, program),
+            functools.partial(step, program),
             in_axes=(
                 per_lane,  # the wealth state carried from last year
                 shared,  # the population
@@ -888,6 +889,7 @@ class GroupPrograms:
         scenarios_per_program: int,
         program_cache: dict | None,
         compile_reports: bool = False,
+        short_pass: bool = False,
     ) -> None:
         self.run = run
         self.program = program
@@ -901,10 +903,14 @@ class GroupPrograms:
         self.compiled_totals = None if cached is None else cached[1]
         self.compiled_reports = None if cached is None else cached[2]
         self.totals_layout = None if cached is None else cached[3]
+        self.compiled_rates = None if cached is None else cached[4]
+        self.short_pass = short_pass
         self.compile_seconds = 0.0
         self.programs_compiled = 0
         need_reports = compile_reports and self.compiled_reports is None
-        if self.compiled is not None and not need_reports:
+        need_rates = short_pass and self.compiled_rates is None
+        need_year = self.compiled is None and (not short_pass or need_reports)
+        if not (need_year or need_rates or need_reports):
             return
 
         # Every lane in the group has the same shapes and dtypes.
@@ -921,16 +927,29 @@ class GroupPrograms:
                 stack_lanes([lane.initial_state for lane in tracing_lanes]),
                 raw,
             )
-            if self.compiled is None:
+            def compile_rates():
+                return _compiled_year(program, rates_only=True).lower(
+                    *sample.year_arguments
+                ).compile()
+
+            self.programs_compiled = int(need_year) + int(need_rates)
+            if need_year:
                 lowered = _compiled_year(program).lower(*sample.year_arguments)
-                self.programs_compiled = 1
                 if need_reports and has_its_own_device_memory(run.device):
-                    with ThreadPoolExecutor(max_workers=1) as pool:
+                    # Both passes read the same shapes. Their compiled answers
+                    # differ, so only the full year supplies the report shapes.
+                    with ThreadPoolExecutor(max_workers=2) as pool:
                         annual = pool.submit(lowered.compile)
+                        if need_rates:
+                            rates = pool.submit(compile_rates)
                         self.compile_for_reporting(lowered.out_info[1], sample, raw)
                         self.compiled = annual.result()
+                        if need_rates:
+                            self.compiled_rates = rates.result()
                 else:
                     self.compiled = lowered.compile()
+            if need_rates and self.compiled_rates is None:
+                self.compiled_rates = compile_rates()
             if need_reports and self.compiled_reports is None:
                 self.compile_for_reporting(self.compiled.out_info[1], sample, raw)
         self.compile_seconds = timer.seconds
@@ -958,7 +977,13 @@ class GroupPrograms:
                 self.compiled_totals,
                 self.compiled_reports,
                 self.totals_layout,
+                self.compiled_rates,
             )
+
+    @property
+    def year_program(self):
+        """The first pass can stop after pricing the mechanical world."""
+        return self.compiled_rates if self.short_pass else self.compiled
 
     def demand_bytes(self) -> int:
         """The sum of the compiled programs' reported memory needs.
@@ -967,7 +992,9 @@ class GroupPrograms:
         so the sum is the amount that has to fit. A standalone rates-only
         pass needs just the year program.
         """
-        year = program_demand_bytes(self.compiled)
+        year = program_demand_bytes(self.year_program)
+        if self.short_pass:
+            return year
         totals = (
             0
             if self.compiled_totals is None
@@ -1072,7 +1099,7 @@ class PassThroughTheYears:
         self, inputs: _OneYearsInputs
     ) -> tuple[object, one_year.YearOutputs]:
         """Call the compiled year and wait for it; the year's clock stops here."""
-        state, outputs = self.programs.compiled(*inputs.year_arguments)
+        state, outputs = self.programs.year_program(*inputs.year_arguments)
         # Waiting here releases this year's temporaries before the next year
         # allocates its own; the group size was chosen on that basis.
         jax.block_until_ready((state, outputs))
