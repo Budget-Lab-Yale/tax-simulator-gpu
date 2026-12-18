@@ -1,8 +1,7 @@
 """Run scenarios through the projection years in order.
 
-The full year computes baseline and the four reform worlds. The optional
-short first pass computes baseline and mechanical for the gains model.
-Totals and reports are compiled separately and run only on the final pass.
+Both passes of a gains scenario use the same compiled year for baseline
+and the four reform worlds. Totals and reports run only on the final pass.
 
 * The law is data and every scenario reads the same population block, so
   ``jax.vmap`` runs one year of N scenarios side by side through the same
@@ -45,7 +44,6 @@ padding lanes, and the compiled program's shape is unchanged.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -168,8 +166,7 @@ class SwitchGroupCounters:
 
     ``programs_compiled`` counts newly compiled programs. A full pass needs
     a projection year, population totals and three report programs. The
-    short first pass adds a separate year for the gains rates. A pass may
-    compile programs for both passes together or reuse earlier work.
+    first pass can compile all five for reuse in the second pass.
 
     ``chunk_size`` is the number of scenario lanes in the compiled program,
     the ``scenarios_per_program`` the caller passed.
@@ -200,7 +197,6 @@ class SwitchGroupCounters:
     free_bytes: int
     compile_seconds: float = 0.0
     execute_seconds: float = 0.0
-    short_pass: bool = False
 
 
 @dataclass(frozen=True)
@@ -337,8 +333,8 @@ def run_scenarios(
     ``program_cache`` is a dictionary the caller keeps across the groups and
     executions of one family and discards when the family finishes. Both
     passes share one entry keyed by the program, years and fixed number of
-    lanes (``scenarios_per_program``). It can hold the full year, the
-    shorter gains year, totals and reports. A padded final group reuses
+    lanes (``scenarios_per_program``). It holds the projection year and
+    any compiled totals and reports. A padded final group reuses
     these programs even when it has fewer scenarios.
 
     ``rates_only`` runs the projection years for their capital-gains rate
@@ -346,9 +342,7 @@ def run_scenarios(
     carries forward as usual, but no totals, no reported tables and no
     per-household detail are formed, and the returned runs hold the rate
     exports and nothing else. This is the first of a gains scenario's two
-    executions. With ``TAXMODEL_SEVEN_WORLDS=on`` this pass evaluates only
-    baseline and mechanical. The selling decision reads the same exports
-    in either case.
+    executions. The selling decision reads these exports.
 
     Set ``compile_reports`` on a rates-only pass that will be followed by a
     full pass using the same program cache. This allows the two passes to
@@ -375,7 +369,6 @@ def run_scenarios(
     )
     host_memory.note("after putting the run on the device", trim=True)
 
-    short_pass = rates_only and os.environ.get("TAXMODEL_SEVEN_WORLDS") == "on"
     runs: dict[str, assemble.SimulationRun] = {}
     group_counters: list[SwitchGroupCounters] = []
     for program, positions in group_by_switches(scenarios).items():
@@ -392,7 +385,6 @@ def run_scenarios(
             scenarios_per_program,
             program_cache,
             compile_reports=not rates_only or compile_reports,
-            short_pass=short_pass and program.runs_the_gains_model,
         )
         host_memory.note(
             "after the year program compiles"
@@ -474,7 +466,6 @@ def run_scenarios(
                 free_bytes=on_device.measured.free_bytes,
                 compile_seconds=programs.compile_seconds,
                 execute_seconds=programs.execute_seconds,
-                short_pass=programs.short_pass,
             )
         )
 

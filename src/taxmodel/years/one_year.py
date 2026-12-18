@@ -3,10 +3,8 @@
 `one_year_step` runs the baseline sweep, then the four reform worlds
 (`worlds.annual_step`: first_order, mechanical_ex_saving, mechanical,
 conventional, then the advance of the wealth stocks), and reduces them to
-the columns the run reports. The short first pass runs just baseline and
-mechanical to produce the inputs for the capital-gains solve.
-A plain Python loop in `years/loop.py` drives the years, so each compiled
-program holds one year.
+the columns the run reports. A plain Python loop in `years/loop.py` drives
+the years, so each compiled program holds one year.
 
 The separately compiled report sums (population totals, the
 heirs' share of the taxes at death, the distribution table, and the
@@ -284,13 +282,14 @@ class YearOutputs(NamedTuple):
     gains_rate_exports: dict[str, Array]
 
 
-def _baseline_taxes(
+def baseline_year_step(
     program: ScenarioProgram,
     raw: Mapping[str, Array],
     baseline_law: object,
     year: Array,
-) -> tuple[Mapping[str, Array], Mapping[str, Array]]:
-    """Run one year under baseline law for both passes."""
+    heir: Mapping[str, Array],
+) -> BaselineYearOutputs:
+    """Run one year under baseline law and collect the inputs the reform worlds need."""
     law = law_read_for_each_household(baseline_law, raw["filing_status"])
     frame = program.frame_builder(raw, law, year, apply_adjusters=False)
     # Baseline law keeps the step-up in basis, so there is no deemed death
@@ -301,18 +300,6 @@ def _baseline_taxes(
     tax_result = program.tax_calculator(frame, law)
     if program.runs_the_gains_model:
         tax_result = worlds.with_a_zero_deemed_death_tax(tax_result)
-    return frame, tax_result
-
-
-def baseline_year_step(
-    program: ScenarioProgram,
-    raw: Mapping[str, Array],
-    baseline_law: object,
-    year: Array,
-    heir: Mapping[str, Array],
-) -> BaselineYearOutputs:
-    """Run one year under baseline law and collect the inputs the reform worlds need."""
-    frame, tax_result = _baseline_taxes(program, raw, baseline_law, year)
     households = device_sums.distribution_households(raw, frame, tax_result)
     return BaselineYearOutputs(
         tax_result=tax_result,
@@ -349,21 +336,16 @@ def one_year_step(
     gains_year: object,
     gains_cell_weights_year: object,
     behavior_parameters: object,
-    *,
-    gains_rates_only: bool = False,
-) -> tuple[worlds.SimulationState, YearOutputs | worlds.GainsRateYearOutputs]:
-    """Compute the year's taxes and advance the wealth stocks.
+) -> tuple[worlds.SimulationState, YearOutputs]:
+    """One projection year: the baseline sweep, then the four reform worlds.
 
-    The gains model needs only baseline taxes and the mechanical world.
-    The full pass also produces every world's report columns and any
-    requested household detail.
+    This is the first and largest of the five programs a projection year
+    compiles. It holds one calendar year, and the same compiled program serves
+    every year of every scenario in the run. The other four programs are the
+    population totals and the three report programs, each of which reads the
+    columns this one produces.
     """
-    if gains_rates_only:
-        _, baseline_taxes = _baseline_taxes(program, raw, baseline_law, year)
-    else:
-        baseline = baseline_year_step(program, raw, baseline_law, year, heir)
-        baseline_taxes = baseline.tax_result
-
+    baseline = baseline_year_step(program, raw, baseline_law, year, heir)
     # Each law is read for the filing status that law puts the household in.
     # Under a reform repealing head-of-household status those filers are read
     # as single filers, while baseline law still reads them as heads of
@@ -374,7 +356,7 @@ def one_year_step(
         raw,
         reform_law,
         baseline_law,
-        baseline_taxes,
+        baseline.tax_result,
         state,
         profile,
         year,
@@ -390,11 +372,7 @@ def one_year_step(
         gains_rate_pricers=program.gains_rate_pricers,
         gains_cell_weights=gains_cell_weights_year,
         behavior_parameters=behavior_parameters,
-        gains_rates_only=gains_rates_only,
     )
-    if gains_rates_only:
-        return next_state, year_results
-
     # The columns the published totals are formed from, selected while the
     # per-household results still exist. The baseline world's were selected in
     # the sweep above. The summing happens in the year's second compiled
