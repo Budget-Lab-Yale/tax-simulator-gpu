@@ -221,7 +221,6 @@ def test_splitting_also_uses_capacity_between_powers_of_two(count, expected):
     machine = grouping.RunMachine(
         device_bytes_for(11, group_size.GAINS_LANE_DEVICE_BYTES),
         True,
-        adaptive_groups=True,
     )
     assert (
         grouping.group_plan_for(
@@ -253,7 +252,6 @@ def test_six_lanes_run_ten_scenarios_in_two_groups_without_padding():
         detail=False,
         gpu=True,
         history=(),
-        adaptive=True,
         device_bytes=device_bytes_for(6, group_size.GAINS_LANE_DEVICE_BYTES),
     )
     assert plan == group_size.GroupPlan(capacity=6, width=5, history_samples=0)
@@ -298,7 +296,6 @@ def plan_for(*measurements, **changes):
         "gpu": True,
         "device_bytes": 63_700_000_000,
         "history": measurements,
-        "adaptive": True,
     }
     return group_size.plan(**{**options, **changes})
 
@@ -343,7 +340,7 @@ def test_bounded_sample_prefers_similar_workloads_and_budgets_for_the_worst():
 
 
 @pytest.mark.parametrize(("households", "capacity"), [(400_000, 3), (463_907, 2)])
-def test_first_run_on_a_larger_population_uses_scaled_fallback(households, capacity):
+def test_first_run_scales_the_memory_estimate_with_population(households, capacity):
     result = plan_for(observation(), households=households)
     assert result.history_samples == 0
     assert result.capacity == capacity
@@ -371,7 +368,7 @@ def test_all_widths_minimize_groups_then_padding():
             assert (width - 1) * groups < count
 
 
-def test_default_keeps_the_original_batches_and_skips_the_lookup(monkeypatch):
+def test_gpu_reads_history_once_for_the_vintage(monkeypatch):
     device = SimpleNamespace(
         device_kind="H100", memory_stats=lambda: {"bytes_limit": 63_700_000_000}
     )
@@ -383,31 +380,23 @@ def test_default_keeps_the_original_batches_and_skips_the_lookup(monkeypatch):
         return [observation()]
 
     monkeypatch.setattr(history, "recent", recent)
-    monkeypatch.delenv("TAXMODEL_ADAPTIVE_GROUPS", raising=False)
     machine = grouping.read_the_machine("old", None)
     family = grouping.Family(False, None, True, tuple(range(8)))
     population = SimpleNamespace(universe=SimpleNamespace(n_slots=221831))
     years = tuple(range(2027, 2057))
-    assert grouping.group_plan_for(family, years, population, machine).width == 4
-    assert calls == []
-
-    monkeypatch.setenv("TAXMODEL_ADAPTIVE_GROUPS", "on")
-    machine = grouping.read_the_machine("old", None)
-    assert grouping.group_plan_for(family, years, population, machine).width == 8
+    plan = grouping.group_plan_for(family, years, population, machine)
+    assert plan == group_size.GroupPlan(capacity=8, width=8, history_samples=1)
+    larger = replace(family, positions=tuple(range(10)))
+    assert grouping.group_plan_for(larger, years, population, machine).width == 5
     assert len(calls) == 1
     assert calls[0][2] == "old"
 
 
-def test_default_reproduces_every_original_width():
-    for capacity in range(1, group_size.MAX_WIDTH + 1):
-        budget = device_bytes_for(capacity, group_size.GAINS_LANE_DEVICE_BYTES, 30)
-        for count in range(1, 101):
-            width = plan_for(
-                observation(), scenarios=count, device_bytes=budget, adaptive=False
-            ).width
-            limit = count if count <= capacity else 2 ** (capacity.bit_length() - 1)
-            groups = (count + limit - 1) // limit
-            assert width == (count + groups - 1) // groups
+def test_cpu_skips_the_history_lookup(monkeypatch):
+    device = SimpleNamespace(device_kind="cpu", memory_stats=lambda: None)
+    monkeypatch.setattr(grouping.jax, "devices", lambda: [device])
+    monkeypatch.setattr(history, "recent", lambda *args: pytest.fail("CPU history read"))
+    assert not grouping.read_the_machine("old", None).samples
 
 
 def test_repeated_small_groups_do_not_erase_a_wider_success():

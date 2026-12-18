@@ -2,10 +2,8 @@
 
 The run loop compiles one projection year and calls it once per year, with a
 fixed number of scenarios running side by side as lanes (`years/loop.py`).
-The default retains the original grouping because the order of GPU sums
-affects some reported counts. With TAXMODEL_ADAPTIVE_GROUPS=on, recent
-runs on the same GPU tell us the memory cost per lane. The constants below
-cover a first run, a new machine or a different workload.
+The memory estimate scales with the number of households. Recent runs on
+the same GPU and Tax-Data vintage refine the estimate for similar workloads.
 
 One compiled program holds a single year, so the memory cost of a lane does not
 depend on the length of the window. The population block does: it sits on the
@@ -105,9 +103,8 @@ def scenarios_per_program(
         shared = max(
             shared, max(s.resident_bytes * n_households / s.households for s in samples)
         )
-        # Let a new vintage learn its way up from the conservative first
-        # run. Beyond the fallback, try at most one more lane than has run
-        # successfully. A higher observed cost can shrink the group at once.
+        # Above the first-run estimate, try at most one more lane than has
+        # run successfully. A higher measured cost can shrink the group at once.
         ceiling = max(capacity, max(s.width for s in samples) + 1)
         capacity = min(
             ceiling, math.floor((device_total_bytes - shared) / (1.15 * observed))
@@ -133,16 +130,14 @@ def plan(
     device_bytes: int,
     gpu: bool,
     history: tuple[Sample, ...],
-    adaptive: bool,
 ) -> GroupPlan:
     """Choose the fewest groups, then the smallest common width for them."""
-    # Only compare like windows and code paths. Detail output can request
-    # arbitrary columns, so keep it on the original memory budget.
+    # Detail output can request arbitrary columns, so other runs cannot
+    # tell us how much memory those columns require.
     matches = [
         s
         for s in history
-        if adaptive
-        and gpu
+        if gpu
         and not detail
         and s.gains == gains
         and s.charity == charity
@@ -163,9 +158,6 @@ def plan(
     capacity = scenarios_per_program(
         years, households, gains, device_bytes, gpu, samples=samples
     )
-    if not adaptive and scenarios > capacity:
-        # Reproduce the original power-of-two menu for families that split.
-        capacity = max(n for n in (1, 2, 4, 8, 16, 32) if n <= capacity)
     groups = math.ceil(scenarios / capacity)
     return GroupPlan(capacity, math.ceil(scenarios / groups), len(samples))
 

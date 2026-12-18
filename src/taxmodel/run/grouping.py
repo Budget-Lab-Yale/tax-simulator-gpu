@@ -295,7 +295,6 @@ def run_counters(
         "measured": True,
         "device": per_call[0].device,
         "device_kind": machine.device_kind,
-        "adaptive_groups": machine.adaptive_groups,
         "cpu_model": machine.cpu_model,
         "location": machine.location,
         "tax_data_vintage": machine.tax_data_vintage,
@@ -351,19 +350,17 @@ class RunMachine:
     location: str = ""
     tax_data_vintage: str = ""
     samples: tuple[history.Sample, ...] = ()
-    adaptive_groups: bool = False
 
 
 def read_the_machine(tax_data_vintage: str, siblings: Path | None) -> RunMachine:
     """Read device memory and recent comparable measurements once per run."""
     device = jax.devices()[0]
     gpu = has_its_own_device_memory(device)
-    adaptive = gpu and os.environ.get("TAXMODEL_ADAPTIVE_GROUPS") == "on"
     cpu = history.cpu_model()
     location = os.environ.get("CLUSTER", "local")
     samples = (
         history.recent(device.device_kind, jaxlib.__version__, tax_data_vintage, siblings)
-        if adaptive
+        if gpu
         else []
     )
     samples.sort(key=lambda s: (s.location != location, s.cpu_model != cpu))
@@ -375,7 +372,6 @@ def read_the_machine(tax_data_vintage: str, siblings: Path | None) -> RunMachine
         location=location,
         tax_data_vintage=tax_data_vintage,
         samples=tuple(samples),
-        adaptive_groups=adaptive,
     )
 
 
@@ -393,7 +389,6 @@ def group_plan_for(
         device_bytes=machine.device_total_bytes,
         gpu=machine.has_its_own_device_memory,
         history=machine.samples,
-        adaptive=machine.adaptive_groups,
     )
 
 
