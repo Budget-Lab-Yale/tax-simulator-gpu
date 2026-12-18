@@ -15,7 +15,7 @@ builders in `behavior/gains/builders.py` for a scenario that runs the gains mode
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from typing import Any
 
 import jax.numpy as jnp
@@ -65,6 +65,7 @@ EstateCalculator = Callable[[Records, object], dict[str, Array]]
 BehaviorBuilder = Callable[[Records, Any, Prices, Prices, Any], dict[str, Array]]
 
 
+@register_dataclass
 @dataclass(frozen=True)
 class SimulationState:
     """The two wealth shortfalls carried between years.
@@ -79,13 +80,7 @@ class SimulationState:
     conventional_wealth: Array
 
 
-register_dataclass(
-    SimulationState,
-    data_fields=[field.name for field in fields(SimulationState)],
-    meta_fields=[],
-)
-
-
+@register_dataclass
 @dataclass(frozen=True)
 class AnnualResults:
     """One year's five worlds, and the prices a behavioral response reads.
@@ -126,13 +121,6 @@ class AnnualResults:
     # (`behavior/gains/builders.py` defines the names). Empty for a scenario without
     # the gains model.
     gains_rate_exports: dict[str, Array]
-
-
-register_dataclass(
-    AnnualResults,
-    data_fields=[field.name for field in fields(AnnualResults)],
-    meta_fields=[],
-)
 
 
 # The result columns the income tax on gains deemed realized at death is
@@ -244,16 +232,14 @@ def the_deemed_death_tax(
 
     living = jnp.asarray(results[DEEMED_DEATH_LIABILITY_FIELD], dtype=jnp.float64)
 
-    def tax_at_point(point: int) -> Array:
-        return jnp.asarray(
-            liability_with_deemed_gain[point], dtype=jnp.float64
-        ) - living
-
-    if len(liability_with_deemed_gain) == 1:
-        conditional = tax_at_point(0)
+    additional_tax = tuple(
+        jnp.asarray(liability, dtype=jnp.float64) - living
+        for liability in liability_with_deemed_gain
+    )
+    if len(additional_tax) == 1:
+        conditional = additional_tax[0]
     else:
-        with_own_exclusion = tax_at_point(0)
-        with_married_exclusion = tax_at_point(1)
+        with_own_exclusion, with_married_exclusion = additional_tax
         widowhood = jnp.asarray(
             frame[applier.WIDOWHOOD_COLUMN], dtype=jnp.float64
         )
@@ -410,49 +396,33 @@ def annual_step(
             frame, gain_quantity_factor
         )
 
-    def taxed(frame: Records, evaluate) -> tuple[dict[str, Array], ...]:
+    def taxed(
+        frame: Records, results: dict[str, Array] | None = None
+    ) -> dict[str, Array]:
         """One world's results, including the tax on gains deemed at death.
 
-        ``evaluate(frame, law)`` returns a tuple of dictionaries: that world's
-        tax results first, then the mechanical world's marginal rates when
-        that world asks for both in one call.
-
-        Where the frame carries a deemed gain, the calculator runs again once
-        per evaluation point, on the same households with that point's deemed
-        gain added to their realized long-term gains, and the tax on the
-        deemed gain is the difference in liability. Only the liability column
-        of those extra runs is kept. A law that keeps the step-up in basis
-        deems a gain of zero. Where the frame carries no deemed gain (every
-        scenario without the capital-gains model), the calculator runs once.
+        The mechanical world already calculated the living household's
+        liability along with its marginal rates.
         """
-        outputs = evaluate(frame, reform_law)
+        if results is None:
+            results = tax_calculator(frame, reform_law)
         added_gain = deemed_death_gain_by_evaluation_point(frame)
         if not added_gain:
-            return outputs
+            return results
         realized_gain = jnp.asarray(frame["kg_lt"], dtype=jnp.float64)
-        liability_with_deemed_gain = tuple(
-            tax_calculator({**frame, "kg_lt": realized_gain + added}, reform_law)[
-                DEEMED_DEATH_LIABILITY_FIELD
-            ]
-            for added in added_gain
-        )
-        expected_tax, estate_deduction = the_deemed_death_tax(
-            outputs[0], liability_with_deemed_gain, frame
-        )
-        return (
-            fold_in_the_deemed_death_tax(
-                outputs[0],
-                frame,
-                reform_law,
-                estate_calculator,
-                expected_tax,
-                estate_deduction,
-            ),
-            *outputs[1:],
-        )
 
-    def just_the_taxes(frame: Records, law: object) -> tuple[dict[str, Array]]:
-        return (tax_calculator(frame, law),)
+        def final_return_liability(added: Array) -> Array:
+            final_return = {**frame, "kg_lt": realized_gain + added}
+            return tax_calculator(final_return, reform_law)[DEEMED_DEATH_LIABILITY_FIELD]
+
+        # Only long-term gains differ between the two exclusions.
+        liabilities = tuple(final_return_liability(gain) for gain in added_gain)
+        expected_tax, estate_deduction = the_deemed_death_tax(
+            results, liabilities, frame
+        )
+        return fold_in_the_deemed_death_tax(
+            results, frame, reform_law, estate_calculator, expected_tax, estate_deduction
+        )
 
     # The three worlds below the conventional one carry the frozen gains pass:
     # the treatment of gains at death changes while realization behavior is
@@ -472,7 +442,7 @@ def annual_step(
             behavior_parameters,
             with_corporate_markdown=False,
         )
-    (first_order,) = taxed(raw_frame, just_the_taxes)
+    first_order = taxed(raw_frame)
 
     # The flows frame is built twice, once from each corporate incidence path.
     # The mechanical worlds read the fixed-base frame with the frozen pass
@@ -516,25 +486,28 @@ def annual_step(
     # order as the conventional world, so the gain deemed realized at death is
     # measured after the drawdown.
     flows_frame = with_frozen_gains(bare_flows_frame)
-    (mechanical_ex_saving,) = taxed(flows_frame, just_the_taxes)
-    mechanical_assignment = wealth_state.assign_cells(bare_flows_frame, profile)
+    mechanical_ex_saving = taxed(flows_frame)
+    # Both worlds rank households by age and wealth before the corporate
+    # markdown. Each draws down its own balances within those same cells.
+    wealth_cells = wealth_state.assign_cells(bare_flows_frame, profile)
     drawn_down_frame = wealth_state.apply_carried_stock(
-        bare_flows_frame, state.mechanical_wealth, mechanical_assignment, profile
+        bare_flows_frame, state.mechanical_wealth, wealth_cells, profile
     )
     mechanical_frame = with_frozen_gains(drawn_down_frame)
-    mechanical, mechanical_prices_reform = taxed(mechanical_frame, taxes_and_prices)
+    living, mechanical_prices_reform = taxes_and_prices(mechanical_frame, reform_law)
+    mechanical = taxed(mechanical_frame, living)
     mechanical_prices_baseline = price_calculator(mechanical_frame, baseline_law)
     next_mechanical, mechanical_cell_inflow = _advance(
         state.mechanical_wealth,
         mechanical_frame,
-        mechanical_assignment,
+        wealth_cells,
         mechanical,
         baseline_results,
         profile,
     )
     mechanical_wealth_channel = wealth_history.year_wealth_channel_state(
         mechanical_frame,
-        mechanical_assignment,
+        wealth_cells,
         mechanical_cell_inflow,
         profile,
     )
@@ -543,13 +516,10 @@ def annual_step(
     # frozen gains pass) and its own state. Its behavior chain applies the
     # behavioral cell table, which already contains the frozen pass's law
     # arithmetic.
-    conventional_assignment = wealth_state.assign_cells(
-        conventional_flows_frame, profile
-    )
     conventional_frame = wealth_state.apply_carried_stock(
         conventional_flows_frame,
         state.conventional_wealth,
-        conventional_assignment,
+        wealth_cells,
         profile,
     )
     behavior_frame = behavior_builder(
@@ -570,7 +540,7 @@ def annual_step(
     # The tax on gains deemed realized at death is priced after the prices
     # above were measured, so the rates a behavioral response reads are
     # anchored on the surviving taxpayer's liability.
-    (conventional,) = taxed(behavior_frame, just_the_taxes)
+    conventional = taxed(behavior_frame)
 
     # The rates the capital-gains model's host-side solve reads out of this
     # year, summed into age cells before they leave. Two frames carry them:
@@ -592,7 +562,7 @@ def annual_step(
     next_conventional, _conventional_cell_inflow = _advance(
         state.conventional_wealth,
         behavior_frame,
-        conventional_assignment,
+        wealth_cells,
         conventional,
         baseline_results,
         profile,

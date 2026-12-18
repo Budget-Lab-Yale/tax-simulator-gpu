@@ -761,16 +761,7 @@ def bind_year(
 # the full list of them and builds them.
 
 for _group, _cls, _table in BINDINGS:
-    register_dataclass(
-        _cls, data_fields=[f.name for f in fields(_cls)], meta_fields=[]
-    )
+    register_dataclass(_cls)
 
-register_dataclass(
-    EstateParameters,
-    data_fields=[f.name for f in fields(EstateParameters)],
-    meta_fields=[],
-)
-
-register_dataclass(
-    YearLaw, data_fields=[f.name for f in fields(YearLaw)], meta_fields=[]
-)
+register_dataclass(EstateParameters)
+register_dataclass(YearLaw)

@@ -328,7 +328,10 @@ def test_deemed_death_pricing_avoids_derivatives_and_calls_estate_directly():
     from taxmodel.behavior.kg import applier
     from taxmodel.reporting import estate_allocator_jax
 
+    # Only the gain under the filer's own exclusion reaches the upper bracket.
     income_tax_rate = 0.25
+    upper_rate = 0.40
+    threshold = 300.0
     estate_tax_rate = 0.40
     initial_estate_base = 1_000.0
     realized_lt_gain = 50.0
@@ -372,7 +375,11 @@ def test_deemed_death_pricing_avoids_derivatives_and_calls_estate_directly():
         }
 
     def compute_taxes(frame, law):
-        liability = jnp.asarray(law) * income_tax_rate * jnp.asarray(frame["kg_lt"])
+        gain = frame["kg_lt"]
+        liability = law * (
+            income_tax_rate * jnp.minimum(gain, threshold)
+            + upper_rate * jnp.maximum(gain - threshold, 0.0)
+        )
         zero = jnp.zeros_like(liability)
         return {
             "liab_iit": liability,
@@ -417,17 +424,21 @@ def test_deemed_death_pricing_avoids_derivatives_and_calls_estate_directly():
     # taxes_and_prices runs once for the mechanical world's base evaluation,
     # never for the two deemed-death evaluation points.
     assert counts["taxes_and_prices"] == 1
-    # tax_calculator runs once for each of the other three reform worlds' base
-    # evaluations plus twice per world for the two deemed-death points.
+    # Three living returns plus two final returns per world.
     assert counts["taxes"] == 3 + 4 * 2
     # estate_calculator runs once per reform world for the §2053 deduction.
     assert counts["estate"] == 4
 
-    blended_gain = (
-        widowhood_probability * married_exclusion_gain
-        + (1.0 - widowhood_probability) * own_exclusion_gain
+    # The living return used $50 of the $300 lower bracket. Tax each gain
+    # before averaging the two liabilities by the probability of widowhood.
+    lower_bracket_left = threshold - realized_lt_gain
+    tax_own = income_tax_rate * lower_bracket_left + upper_rate * (
+        own_exclusion_gain - lower_bracket_left
     )
-    conditional_deemed_tax = income_tax_rate * blended_gain
+    conditional_deemed_tax = (
+        widowhood_probability * income_tax_rate * married_exclusion_gain
+        + (1.0 - widowhood_probability) * tax_own
+    )
     expected_deemed_tax = mortality * conditional_deemed_tax
     expected_estate_tax = estate_tax_rate * (
         initial_estate_base - conditional_deemed_tax

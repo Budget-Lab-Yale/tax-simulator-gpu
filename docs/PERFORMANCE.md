@@ -62,10 +62,9 @@ plain Python    arrange the answers into tables; files are written on a
                 helper thread
 ```
 
-The latest whole-run measurements, on one H200 with the ten-scenario,
-thirty-year runscript. All of them were taken before the capital-gains
-model was rebuilt in September 2026 and before the distribution table was
-redesigned, so they should be measured again before they are relied on.
+These H200 measurements used the ten-scenario, thirty-year runscript.
+They predate the September 2026 capital-gains rebuild and the redesign
+of the distribution table.
 
 | Measurement | Result | Slurm job |
 | --- | --- | --- |
@@ -76,13 +75,13 @@ redesigned, so they should be measured again before they are relied on.
 | One pass of thirty years, beyond compile | 18.8 s | 25168544 |
 
 Tracing is the Python step that records the year's array operations before
-XLA compiles them or loads them from the cache, so every run pays it. A
-profile found about 157,000 array operations in one simulated year, at
-about 90 microseconds each, with no single hotspot; the model's own Python
-is under one percent (jobs 25551884, 25552321). The tax calculation is
-traced 26 times per year: once per world, eight times to price the tax on
-gains deemed realized at death, and the rest for marginal rates. Only
-reducing the number of operations reduces tracing time.
+XLA compiles them or loads them from the cache. An earlier profile found
+about 157,000 operations in one simulated year, at about 90 microseconds
+each (jobs 25551884, 25552321). The same tax calculation appears several
+times in a year. For example, each of the four reform worlds calculates
+income tax under two possible exclusions for gains at death. When the
+inputs have the same columns, shapes and types, JAX can trace the
+calculator once and use it throughout that year's program.
 
 ## 4. Settled findings
 
@@ -108,10 +107,42 @@ Each row settles a question by measurement. The job logs hold the detail.
 | The compile cache on the test suite, sixteen workers | 24 minutes to under 3 | not recorded |
 | A faster no-heir distribution sum on the GPU (kept) | 1.120 ms to 0.59 ms; two other small-table changes were reverted because their outputs moved beyond the run-to-run variation | 25024550, 25026393 |
 | Two duplicated computations in the year program (an extra payroll calculation and the wealth channel run twice) | about 15 s of compile, not merged | not recorded |
+| Tracing the tax and marginal-rate calculators once per input layout and sharing wealth rankings | CPU tracing fell from 14.1 s to 10.5 s. Two three-year reforms took 128.4 s before and 125.3 s after, including compilation. All 25 tables matched exactly. | 37535382, 37535166, 37535584 |
+| The same change on one H100, ten scenarios over thirty years | Projection-year compilation averaged 131.0 s before and 126.4 s after. Whole runs took 315.4 and 286.9 s before, 275.7 and 286.0 s after. Startup varied by over 20 s, so the whole-run saving is uncertain. | 37535846 |
+| The same change on CPU without the gains model, `perf_reporting_30yr.csv` | One run each took 608.3 s before and 616.3 s after. Both compiled the projection year in 46.3 s. All 34 tables matched exactly. | 37538282, 37538317 |
+| Evaluating the two death-gain exclusions with `vmap` or `lax.map` | Both reduced cold CPU compile time but changed counts of filers with nonzero amounts. We kept separate evaluations. | 37534175 |
 
-GPU runs of identical code are not bit-for-bit reproducible. Receipts
-differ by about one part in 10^8; counts of households whose liability
-sits exactly on zero differ by up to about 5 percent. Every output comparison is judged against that measured variation.
+The December 2026 calculator benchmarks used fresh Python processes with
+`TAXMODEL_COMPILE_CACHE=off`, `JAX_ENABLE_COMPILATION_CACHE=false` and
+`--accept-stale-calibration` throughout. The three-year CPU run combined
+`pc_cgr50_deemede5` and `prx_corp_deemed_e5` for 2027–2029. Both tax gains
+at death. The GPU run used `config/runscripts/archive/tests/ten_top_tax_30yr.csv`
+in groups of four, four and two. These two benchmarks ran the original code,
+the revision twice, then the original again on the same node. Wall times
+include Python startup, compilation and writing the results. In all three
+workloads, the operations leading to each annual output matched when
+lowered to StableHLO on CPU (job 37537517).
+
+**GPU reproducibility.** The order of floating-point sums can change from
+run to run. In the H100 comparison, the largest receipt difference as a
+fraction of its column maximum was 1.28 × 10⁻⁷ between controls and
+8.23 × 10⁻⁸ between versions. A count of nonzero amounts is much more
+sensitive because even a tiny residual counts as nonzero. For example,
+in the 2034 conventional results for `s_wealth_r2_t50`, four unchanged
+runs counted 38.9 to 61.3 million filers in `n_kg_pref`. The two revised
+runs counted 64.7 and 65.8 million. The corresponding dollar totals agreed
+to ten significant digits across all six runs (jobs 37534200, 37535846,
+37535859, 37537281 and 37539817).
+
+**Keep the GPU settings fixed when comparing versions.** In a separate
+H100 check with `XLA_FLAGS=--xla_gpu_deterministic_ops=true`, the original
+and revised code matched exactly across all 121 tables (jobs 37539950
+and 37539952). But the original code produced materially different
+receipts in that job than in the default job for all ten scenarios.
+For example, the 2056 conventional `total_budget_effect` in
+`s_cg_r40/receipts.csv` differed by $125.9 billion (job 37541394).
+The jobs used different nodes, so the cause is unresolved. Deterministic
+mode was used only for this check.
 
 ## 5. Settings that affect run time
 

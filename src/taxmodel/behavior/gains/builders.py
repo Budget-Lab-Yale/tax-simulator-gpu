@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +70,7 @@ def cell_rate_on_gains(rate_exports: Mapping[str, Array], leg: str) -> Array:
 # same array shapes share one compiled program.
 
 
+@register_dataclass
 @dataclass(frozen=True)
 class GainsTables:
     """The capital-gains model's runtime inputs, one row per run year.
@@ -107,13 +108,6 @@ class GainsTables:
     # The applier deflates each decedent's gross estate by it before running
     # the charitable bequest logits, which were fit in the base year's dollars.
     charity_deflator: Array
-
-
-register_dataclass(
-    GainsTables,
-    data_fields=[field.name for field in fields(GainsTables)],
-    meta_fields=[],
-)
 
 
 def identity_cell_tables(n_years: int) -> Array:

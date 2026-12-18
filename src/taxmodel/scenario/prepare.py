@@ -15,9 +15,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pandas as pd
@@ -260,20 +262,22 @@ def make_calculators(
         [law.calculator for law in year_laws], years, "the law this run scores"
     )
 
+    # Trace each calculator once for households with the same set of columns.
+    # The compiler can still optimize it together with the rest of the year.
+    @partial(jax.jit, inline=True)
     def taxes(records, law):
         return statutory_order.run_taxes(
             records, law.calculator, estate_params, double_run=double_run
         )
 
-    def standard_prices(records, law):
-        return marginal_rates.marginal_rates(
-            records, law.calculator, estate_params, double_run=double_run
-        )
-
+    @partial(jax.jit, inline=True)
     def standard_taxes_and_prices(records, law):
         return marginal_rates.taxes_and_rates(
             records, law.calculator, estate_params, double_run=double_run
         )
+
+    def standard_prices(records, law):
+        return standard_taxes_and_prices(records, law)[1]
 
     def estate(records, law):
         if estate_params is None:

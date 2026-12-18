@@ -36,6 +36,7 @@ from taxmodel.taxes.calc.payroll import PayrollLaw
 Array = jnp.ndarray
 
 
+@register_dataclass
 @dataclass(frozen=True)
 class CorporateYearFactors:
     """The corporate incidence path's per-year numbers, as runtime law data.
@@ -87,18 +88,12 @@ class CorporateYearFactors:
         )
 
 
-register_dataclass(
-    CorporateYearFactors,
-    data_fields=[field.name for field in dataclasses.fields(CorporateYearFactors)],
-    meta_fields=[],
-)
-
-
 # ---------------------------------------------------------------------------
 # One year's law, in both the forms the model needs
 # ---------------------------------------------------------------------------
 
 
+@register_dataclass
 @dataclass(frozen=True)
 class AnnualLaw:
     """One year's law: what the calculators read, and what the frame steps join.
@@ -145,13 +140,6 @@ class AnnualLaw:
             corporate=self.corporate,
             corporate_mechanical=self.corporate_mechanical,
         )
-
-
-register_dataclass(
-    AnnualLaw,
-    data_fields=[field.name for field in dataclasses.fields(AnnualLaw)],
-    meta_fields=[],
-)
 
 
 def annual_frame_law_columns_for_years(

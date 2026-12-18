@@ -10,7 +10,7 @@ burden to form the shortfall carried into next year.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 
 import jax.numpy as jnp
 import numpy as np
@@ -57,6 +57,7 @@ RETIREMENT_DISTRIBUTION_COLUMNS = (
 CAPITAL_YIELD_MAXIMUM = 1.0
 
 
+@register_dataclass
 @dataclass(frozen=True)
 class WealthProfileYear:
     """The wealth-channel inputs that can affect one year's calculation.
@@ -78,13 +79,7 @@ class WealthProfileYear:
     pass_through_weight: Array
 
 
-register_dataclass(
-    WealthProfileYear,
-    data_fields=[field.name for field in fields(WealthProfileYear)],
-    meta_fields=[],
-)
-
-
+@register_dataclass
 @dataclass(frozen=True)
 class CellAssignment:
     """This year's record-to-cell assignment and its cut points."""
@@ -95,13 +90,6 @@ class CellAssignment:
     has_cell: Array
     rank_net_worth: Array
     age_cohort: Array
-
-
-register_dataclass(
-    CellAssignment,
-    data_fields=[field.name for field in fields(CellAssignment)],
-    meta_fields=[],
-)
 
 
 def _columns(records: Records, names: tuple[str, ...], template: Array) -> Array:
