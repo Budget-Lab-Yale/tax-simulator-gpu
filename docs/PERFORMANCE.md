@@ -49,16 +49,18 @@ is plain Python.
 ```
 plain Python    read the runscript, compile the laws, read the population,
                 stack all scenarios' laws once
-compile         the projection year (the largest single cost of a cold run),
-                then the totals and report programs
+compile         the projection year, population totals and report programs.
+                On a GPU, compile the totals, reports and gains selling
+                schedule alongside the year when their input shapes are known
 execution 1     plain Python loop over the years calling the projection year.
                 A scenario with the capital-gains model keeps only the
-                exported gains rates from this pass; one without it forms
-                all its tables here
-host solve      the capital-gains selling decision, between the executions
+                inputs for the selling decision from this pass. A scenario
+                without that model forms all its tables here
+gains solve     the host prepares the measured rates and runs the selling
+                decision on the selected device (GPU on a GPU run)
 execution 2     the same loop again with the solved gains tables, forming
                 every reported number (capital-gains scenarios only)
-plain Python    arrange the answers into tables; files are written on a
+plain Python    arrange the answers into tables and write files on a
                 helper thread
 ```
 
@@ -111,8 +113,54 @@ Each row settles a question by measurement. The job logs hold the detail.
 | The same change on one H100, ten scenarios over thirty years | Projection-year compilation averaged 131.0 s before and 126.4 s after. Whole runs took 315.4 and 286.9 s before, 275.7 and 286.0 s after. Startup varied by over 20 s, so the whole-run saving is uncertain. | 37535846 |
 | The same change on CPU without the gains model, `perf_reporting_30yr.csv` | One run each took 608.3 s before and 616.3 s after. Both compiled the projection year in 46.3 s. All 34 tables matched exactly. | 37538282, 37538317 |
 | Evaluating the two death-gain exclusions with `vmap` or `lax.map` | Both reduced cold CPU compile time but changed counts of filers with nonzero amounts. We kept separate evaluations. | 37534175 |
+| Six CPU cores for compilation, then overlapping independent compiles on one H200 | Original build 175.62 s. Parallel compilation and the numerical fixes took 154.70 and 152.15 s. Overlapping the remaining compiles took 138.26 s. | 37654834 |
+| Repeating the H200 run with overlapping compilation | 138.20 s, with all ten scenarios in one group. | 37656290 |
+| Four CPU cores on one H100 | Original build 274.26 s. With parallel and overlapping compilation, groups of 4 + 4 + 2 took 230.10 s and groups of 5 + 5 took 165.21 s. | 37654833 |
+| Final build on a second H100 with six CPU cores | 178.60 s. The runner selected two groups of five from eight comparable measurements. | 37661352 |
+| Ten scenarios on an H200 with a smaller memory budget | With 43% of device memory, groups of 4 + 4 + 2 took 175.40, 175.31, 176.55 and 184.36 s. Groups of 5 + 5 took 137.43 and 138.80 s. | 37656290, 37659032 |
+| Computing only baseline and mechanical on the first pass (removed) | Saved about 1 s on the H200. On the thirty-year CPU run, differences in marginal rates changed income conversion and moved a receipt by $5.55 million. Both passes reuse the same compiled year. | 37654834, 37656290, 37655547, 37655548, 37658973 |
 
-The December 2026 calculator benchmarks used fresh Python processes with
+The December 18 comparisons used `ten_top_tax_30yr.csv` in fresh Python
+processes on the same card within each comparison. Timings include startup,
+compilation and writing the results. JAX and CUDA compilation caches were
+off. These performance tests accepted the existing estate and capital-gains
+calibration warnings and reused the 2055 heir data in 2056.
+
+**Checking the compilation changes.** To isolate performance from the
+changes to counts, payment timing and gains retiming, both the control and
+the new code used the updated rules. On the H200, all counts matched.
+The largest absolute receipt difference was $4,804 with overlapping
+compilation and $100,105 between controls. The largest distribution-table
+differences were $66.2 million and $87.6 million respectively (job 37654836).
+With deterministic GPU operations, all 10,947,660 numbers matched at the
+same group size (jobs 37658049 and 37658051).
+
+On the four-core H100 run, weighted counts matched the corrected
+control across all 121 tables. Comparing two groups of five to the
+control, the largest absolute receipt difference was $34,798, compared
+with $100,127 between controls. The largest distribution-table gap was
+$58.3 million, above the $43.8 million between controls. Overlapping the
+compiles while keeping the original group sizes gave a $71.1 million
+gap in that table (job 37654835).
+
+To check removal of the experimental paths, we ran the selected
+implementation before and after cleanup on the second H100. With
+deterministic operations and groups of four in both runs, all 10,947,660
+numbers across 121 tables matched exactly (jobs 37661352 and 37661353).
+
+**Checking the grouping changes.** Limiting the H200 with
+`XLA_CLIENT_MEM_FRACTION=0.43` forced the ten scenarios to split.
+All 411,600 entries in columns beginning with `n_` matched across six runs.
+We measured the root mean square difference over 24,000 receipt entries
+for each pair. The median was $904.48 for the six pairs of four-wide
+runs and $903.70 for the eight pairs comparing four with five. The
+largest absolute gaps were $100,105 between four-wide runs, $100,750
+across widths and $100,773 between five-wide runs. Among receipts that
+matched exactly in all four controls, the largest change was $0.22.
+Some individual distribution rows fell outside the four-control range
+(job 37659049).
+
+The earlier December 2026 calculator benchmarks used fresh Python processes with
 `TAXMODEL_COMPILE_CACHE=off`, `JAX_ENABLE_COMPILATION_CACHE=false` and
 `--accept-stale-calibration` throughout. The three-year CPU run combined
 `pc_cgr50_deemede5` and `prx_corp_deemed_e5` for 2027–2029. Both tax gains
@@ -127,8 +175,8 @@ lowered to StableHLO on CPU (job 37537517).
 run to run. In the H100 comparison, the largest receipt difference as a
 fraction of its column maximum was 1.28 × 10⁻⁷ between controls and
 8.23 × 10⁻⁸ between versions. A count of nonzero amounts is much more
-sensitive because even a tiny residual counts as nonzero. For example,
-in the 2034 conventional results for `s_wealth_r2_t50`, four unchanged
+sensitive when a tiny residual counts as nonzero. Under the former
+exact-zero rule, in the 2034 conventional results for `s_wealth_r2_t50`, four unchanged
 runs counted 38.9 to 61.3 million filers in `n_kg_pref`. The two revised
 runs counted 64.7 and 65.8 million. The corresponding dollar totals agreed
 to ten significant digits across all six runs (jobs 37534200, 37535846,
@@ -141,26 +189,97 @@ and 37539952). But the original code produced materially different
 receipts in that job than in the default job for all ten scenarios.
 For example, the 2056 conventional `total_budget_effect` in
 `s_cg_r40/receipts.csv` differed by $125.9 billion (job 37541394).
-The jobs used different nodes, so the cause is unresolved. Deterministic
-mode was used only for this check.
+That comparison used different nodes. A follow-up on fixed inputs
+reproduced an error in the step that shifts gains between years under
+the deterministic flag (job 37550763). Each age group's total gains
+should stay the same when only the timing changes.
+
+`behavior/kg/timing.py` now keeps the gains that stay in their original
+year in place and adds moved gains once at the destination. A synthetic
+test checks every age and year in two scenarios. With deterministic
+operations enabled, the old code failed on 3,602 of 3,780 entries. The
+revised version passed with the flag both on and off (job 37550991).
+The flag remains off by default.
 
 ## 5. Settings that affect run time
 
 **GPU.** `jobs/runscript_run.sbatch`, which `taxmodel-run --slurm`
-submits, asks for one H200 on the `gpu_h200` partition with 8 CPUs and
+submits, asks for one H200 on the `gpu_h200` partition with 6 CPUs and
 240 GB of host memory. The `gpu` partition holds L40S cards. On B200 nodes
 the pinned JAX build can crash at compile time; disabling XLA
 command-buffer capture (`--xla_gpu_enable_command_buffer=`) avoids the
 crash at some cost in speed.
 
-**Scenarios per compiled program.** Scenarios whose laws switch on the
-same code paths share one compiled year and run side by side in it. The
-compile time does not grow with the number of scenarios, and sixteen run
-in under twice the time of one (`years/loop.py`). The number that fit on
-the device is computed from measured memory per scenario
-(`run/group_size.py`); a capital-gains scenario costs about 3.3 times a
-plain one. Grouping many scenarios into one run is much faster than
-running them one at a time.
+**Parallel GPU compilation.** The Slurm job uses `SLURM_CPUS_PER_TASK`
+for XLA's parallel LLVM compilation. With one CPU or no count, it leaves
+the compiler settings alone. The job looks for `ptxas` and `nvlink` in
+the toolkit named by `CUDA_HOME`, `CUDA_PATH` or `EBROOTCUDA`, in that
+order, defaulting to Bouchet's CUDA 12.9.1. It skips this optimization
+if either tool is missing or `XLA_FLAGS` already sets the CUDA directory
+or compilation parallelism. Other XLA flags are preserved.
+
+**Scenarios per compiled program.** Scenarios with the same code paths
+share one compiled year. The runner uses the fewest groups that fit in
+memory, then the smallest common width that serves them. With room for
+six scenarios, ten run in two groups of five. Sizing requires no extra
+compilation. The manifest records `estimated_capacity`, `history_samples`
+and `scenarios_per_program` for each family.
+
+**Weighted counts.** A tax unit contributes its survey weight to a dollar
+count in `form1040.csv`, `payroll.csv` or `wealth.csv` when the absolute
+amount is at least $0.01 before weighting. Dollar sums still include all
+amounts at full precision. The simple-filer indicator applies this test to
+income and deduction amounts that disqualify a return. Filing and itemizing
+flags, counts of units and dependents, and mortality-weighted estate
+figures keep their own definitions. The run
+manifest records `reporting.minimum_counted_dollars` so readers can tell
+which count rule was used.
+
+**Payment timing.** `taxes/calc/remit.py` estimates the share paid at
+filing by dividing interest, dividends and taxable gains by adjusted
+gross income (AGI). When both the combined amount and AGI are below
+$0.000001 in absolute value, the model now applies its zero-AGI rule
+and assigns the whole payment to withholding or quarterly payments.
+Exactly zero AGI still triggers this rule regardless of the numerator.
+This preserves the annual payment and can change fiscal-year receipts.
+
+**Memory history.** A first run scales the measured costs in
+`run/group_size.py` by the number of tax units and the projection length.
+A new Tax-Data vintage always starts fresh, even at the same population
+size. CPU runs stay at one scenario because compiler memory limits them.
+
+For example, with ten scenarios over thirty years, a sizing test for a new
+400,000-unit vintage selected a width of three on the H100 and five on
+the H200. This checked the memory calculation only. The simulation data
+in the benchmarks contained 221,831 units (job 37661716).
+
+The GPU estimator reads `resources/performance/run_history.csv` and up to
+eight completed runs of the same script in the output directory. It looks
+back 50 commits for the same Tax-Data vintage, GPU model, JAX library
+version, year count, gains model switch and charitable double-run switch.
+It uses up to eight measurements from similarly sized populations, favoring
+similar scenario counts, the same cluster and CPU model, and recent commits.
+One place is reserved for the widest comparable success, so repeated
+small batches do not erase evidence that a wider group fits.
+The estimator excludes historical measurements for custom detail columns
+or an unknown Tax-Data vintage. A run with several families has one
+shared peak, so its individual families cannot supply peak measurements.
+
+For each match the estimator compares two costs per scenario. One is the
+allocator peak less the resident population. The other is the compiled
+program's demand for temporary storage and outputs. It scales the larger
+to the current population and adds 15% to the highest cost across the
+matches. Above the first-run estimate, it allows at most one more scenario
+than the widest successful measurement, up to 32 total. An unexpected
+change in the compiled program can still exhaust memory.
+
+**Updating the shared history.** Runs write counters in their own manifests.
+Periodically run `python -m taxmodel.run.history OUTPUT_ROOT` from the
+checkout to merge them into the CSV. The command also accepts individual
+run manifest paths. Repeating an import leaves one copy of each measurement.
+Review the CSV with the code changes. It records hardware, versions, run
+dimensions, memory and timing, without scenario names, file paths or tax
+results. Older measurements lack a CPU model, so that field is blank.
 
 **Compile cache.** On by default, in `~/.cache/tax-simulator-gpu/xla` (or
 under `XDG_CACHE_HOME`). Set `TAXMODEL_COMPILE_CACHE` to a path to use
@@ -172,8 +291,8 @@ is installed. Deleting the directory is always safe
 (`run/compile_cache.py`).
 
 **Laptop.** With no graphics card the population is read one year at a
-time instead of all at once, and the scenario count per program is set
-for a 12 GB host memory budget (`years/device.py`). Section 6 covers host
+time instead of all at once, and each program runs one scenario with
+a 12 GB host memory budget (`years/device.py`). Section 6 covers host
 memory.
 
 **Memory diagnostics.** `TAXMODEL_MEMORY_LEDGER=on` prints memory at each
