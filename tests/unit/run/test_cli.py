@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
+import subprocess
 
 import pytest
 
@@ -115,6 +117,54 @@ def test_the_slurm_submission_names_the_job_script_the_runscript_and_the_output_
         str(runscript),
         str(tmp_path / "runs"),
     ]
+
+
+@pytest.mark.parametrize(
+    "cpus, missing, override, parallel",
+    [
+        ("2", None, "", True),
+        ("4", None, "", True),
+        ("6", None, "", True),
+        ("1", None, "", False),
+        (None, None, "", False),
+        ("4", "nvlink", "", False),
+        ("4", "ptxas", "", False),
+        ("4", None, "--xla_gpu_force_compilation_parallelism=2", False),
+        ("4", None, "--xla_gpu_enable_llvm_module_compilation_parallelism=false", False),
+        ("4", None, "--xla_gpu_cuda_data_dir=/custom", False),
+    ],
+)
+def test_slurm_gpu_compilation(tmp_path, cpus, missing, override, parallel):
+    """Inspect the environment the job gives Python without starting a model run."""
+    (tmp_path / "src/taxmodel").mkdir(parents=True)
+    python = tmp_path / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text('#!/bin/bash\necho "flags=${XLA_FLAGS:-}"\n')
+    python.chmod(0o755)
+    cuda = tmp_path / "cuda"
+    (cuda / "bin").mkdir(parents=True)
+    for tool in ("ptxas", "nvlink"):
+        if tool != missing:
+            (cuda / "bin" / tool).symlink_to(python)
+
+    flags = ["--xla_gpu_enable_command_buffer="]
+    if override:
+        flags.append(override)
+    env = dict(os.environ, CUDA_HOME=str(cuda), XLA_FLAGS=" ".join(flags))
+    if cpus is None:
+        env.pop("SLURM_CPUS_PER_TASK", None)
+    else:
+        env["SLURM_CPUS_PER_TASK"] = cpus
+    output = subprocess.check_output(
+        ["bash", cli.SLURM_JOB_SCRIPT, tmp_path, "example.csv"], env=env, text=True
+    )
+    if parallel:
+        flags += [
+            "--xla_gpu_enable_llvm_module_compilation_parallelism=true",
+            f"--xla_gpu_force_compilation_parallelism={cpus}",
+            f"--xla_gpu_cuda_data_dir={cuda}",
+        ]
+    assert output.splitlines()[-1] == "flags=" + " ".join(flags)
 
 
 def test_asking_for_slurm_submits_instead_of_running_here(monkeypatch, runscript, tmp_path, capsys):

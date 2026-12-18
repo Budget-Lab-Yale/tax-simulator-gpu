@@ -24,6 +24,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,7 @@ from taxmodel.run.grouping import (
     compile_partition_laws,
     family_counters,
     free_the_gains_rate_exports,
-    group_size_for,
+    group_plan_for,
     groups_that_can_share_a_program,
     read_the_machine,
     run_counters,
@@ -173,6 +174,8 @@ def run_scenario_groups(
     *,
     deliver: Callable[[tuple[ScenarioResult, ...]], None],
     population: Any,
+    siblings: Path | None = None,
+    tax_data_vintage: str = "",
     config_root: str | Path = scenario_provenance.DEFAULT_CONFIG_ROOT,
 ) -> dict[str, Any]:
     """Run every scenario of the runscript in fixed-size groups.
@@ -184,7 +187,7 @@ def run_scenario_groups(
 
     Each partition is split into families of scenarios that can share one
     compiled program (`split_into_families`), and each family runs in groups
-    of a fixed size chosen from the machine's memory (`group_size_for`). Each
+    of a fixed size chosen from the machine's memory (`group_plan_for`). Each
     group is prepared, executed, and handed to ``deliver`` when it finishes.
     ``deliver`` is `execute_run`'s writer, which writes each scenario's tables
     and keeps only a small per-scenario summary, so peak memory is one group's
@@ -201,7 +204,7 @@ def run_scenario_groups(
     thread. The read is collected just before the first thing that needs a
     household.
     """
-    machine = read_the_machine()
+    machine = read_the_machine(tax_data_vintage, siblings)
     host_memory.note("run_scenario_groups begins")
     family_entries: list[dict[str, Any]] = []
     every_call: list[loop.BatchCounters] = []
@@ -267,19 +270,25 @@ def run_scenario_groups(
                 host_memory.note("after the shared gains inputs", trim=True)
             # The group size is chosen from the machine's memory
             # (`run/group_size.py`).
-            size = group_size_for(family, years, population, machine)
+            plan = group_plan_for(family, years, population, machine)
+            print(
+                f"Group width {plan.width} (capacity {plan.capacity}, "
+                f"{plan.history_samples} previous measurements)"
+            )
             per_call = _run_family(
                 family,
                 partition_inputs,
                 gains_pieces if family.runs_the_gains_model else None,
-                size,
+                plan.width,
             )
             family_entries.append(
-                family_counters(family, years, economy_key, size, per_call)
+                family_counters(
+                    family, years, economy_key, plan, population.universe.n_slots, per_call
+                )
             )
             every_call.extend(per_call)
 
-    return run_counters(family_entries, every_call)
+    return run_counters(family_entries, every_call, machine)
 
 
 @dataclass(frozen=True)
@@ -888,7 +897,7 @@ def execute_run(
     plan: RunPlan,
     population_root: str | Path | None = None,
     provenance_root: str | Path = scenario_provenance.DEFAULT_PROVENANCE_ROOT,
-    group_runner: GroupRunner = run_scenario_groups,
+    group_runner: GroupRunner | None = None,
     execution: dict[str, Any] | None = None,
     population: Any = None,
     accept_stale_calibration: bool = False,
@@ -926,6 +935,9 @@ def execute_run(
     root = (
         Path(population_root) if population_root is not None else population_for(plan)
     )
+    # A supplied population can differ from the pin. Only the normal bridge
+    # read guarantees that this vintage describes the arrays we actually use.
+    use_pinned_population = population is None and population_root is None
     if population is None:
         # A machine with a graphics card copies the whole population onto the
         # card, so it reads every year up front. One without reads a year when
@@ -973,6 +985,16 @@ def execute_run(
                         )
                     )
 
+        if group_runner is None:
+            group_runner = partial(
+                run_scenario_groups,
+                siblings=plan.run_directory.parent,
+                tax_data_vintage=(
+                    provenance[plan.scenarios[0].id].vintages["tax_data"]
+                    if use_pinned_population
+                    else ""
+                ),
+            )
         counters = group_runner(
             plan.scenarios,
             provenance,

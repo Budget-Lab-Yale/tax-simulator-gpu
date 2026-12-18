@@ -2,9 +2,10 @@
 
 The run loop compiles one projection year and calls it once per year, with a
 fixed number of scenarios running side by side as lanes (`years/loop.py`).
-This module picks that number from the measured memory constants below. If the
-constants drift, the fix is to re-run the measurement job and paste in new
-numbers.
+The default retains the original grouping because the order of GPU sums
+affects some reported counts. With TAXMODEL_ADAPTIVE_GROUPS=on, recent
+runs on the same GPU tell us the memory cost per lane. The constants below
+cover a first run, a new machine or a different workload.
 
 One compiled program holds a single year, so the memory cost of a lane does not
 depend on the length of the window. The population block does: it sits on the
@@ -13,6 +14,10 @@ device for every year of the run on a machine with device memory of its own.
 
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass
+
+from taxmodel.run.history import Sample
 from taxmodel.years.device import HOST_MEMORY_BUDGET_BYTES
 
 # ---------------------------------------------------------------------------
@@ -60,9 +65,7 @@ POPULATION_BYTES_PER_YEAR = 305_740_239  # measured: 0.28 GiB
 # proportion to a different household count is an assumption.
 MEASURED_HOUSEHOLD_COUNT = 221_831
 
-# Group sizes used when a family has to be split across several programs. A
-# family that fits in one program uses its own size, up to the menu's maximum.
-GROUP_SIZE_MENU = (1, 2, 4, 8, 16, 32)
+MAX_WIDTH = 32
 
 
 def scenarios_per_program(
@@ -72,55 +75,99 @@ def scenarios_per_program(
     device_total_bytes: int,
     has_its_own_device_memory: bool = True,
     n_scenarios: int | None = None,
+    *,
+    samples: tuple[Sample, ...] = (),
 ) -> int:
-    """The number of scenarios that fit in one compiled year on the device.
-
-    The shared overhead and the per-lane cost are scaled from the measured
-    household count to this run's. The overhead is subtracted from the device's
-    memory and the remainder divided by the per-lane cost. The answer is rounded
-    down to the largest entry in GROUP_SIZE_MENU that fits and never falls
-    below 1.
-
-    When ``n_scenarios`` is given and the whole family fits within both the
-    memory estimate and the largest menu size, the family's own size is
-    returned. Otherwise the result is the largest menu size that fits.
-
-    ``has_its_own_device_memory`` comes from `years/loop.py`: whether the
-    machine has a card or one memory pool shared with the host. On a card the
-    population block stays resident and is charged for here. Without one the
-    answer is a single scenario.
-    """
+    """How many lanes fit, before dividing a family into equal-width groups."""
     if not has_its_own_device_memory:
-        # On a CPU the binding constraint is the memory the XLA compiler uses
-        # while building the program, which these constants do not measure. An
-        # eight-lane program has been seen to need 67 GB of host memory to
-        # compile. A one-lane year compiles inside 16 GB.
+        # On CPU, compiler memory binds. Eight lanes have taken 67 GB of RAM.
         return 1
 
     scale = n_households / MEASURED_HOUSEHOLD_COUNT
-    per_lane = (
-        GAINS_LANE_DEVICE_BYTES
-        if runs_the_gains_model
-        else PLAIN_LANE_DEVICE_BYTES
-    ) * scale
-    # The shared overhead covers the year the compiled program is working on.
-    # The population block's other years are added here.
-    overhead = SHARED_DEVICE_BYTES * scale + (
+    shared = SHARED_DEVICE_BYTES * scale + (
         (n_years - 1) * POPULATION_BYTES_PER_YEAR * scale
     )
+    lane = (
+        GAINS_LANE_DEVICE_BYTES if runs_the_gains_model else PLAIN_LANE_DEVICE_BYTES
+    ) * scale
+    capacity = math.floor((device_total_bytes - shared) / lane)
+    if samples:
+        # The allocator peak includes the population. The compiled program's
+        # demand for outputs and temporaries excludes it. Budget for whichever
+        # implies the larger cost per lane, with 15% to spare.
+        observed = max(
+            max(s.peak_bytes - s.resident_bytes, s.demand_bytes)
+            / s.width
+            * n_households
+            / s.households
+            for s in samples
+        )
+        shared = max(
+            shared, max(s.resident_bytes * n_households / s.households for s in samples)
+        )
+        # Let a new vintage learn its way up from the conservative first
+        # run. Beyond the fallback, try at most one more lane than has run
+        # successfully. A higher observed cost can shrink the group at once.
+        ceiling = max(capacity, max(s.width for s in samples) + 1)
+        capacity = min(
+            ceiling, math.floor((device_total_bytes - shared) / (1.15 * observed))
+        )
+    return max(1, min(capacity, MAX_WIDTH, n_scenarios or MAX_WIDTH))
 
-    scenarios_that_fit = (device_total_bytes - overhead) / per_lane
 
-    if n_scenarios is not None and 1 <= n_scenarios <= min(
-        scenarios_that_fit, max(GROUP_SIZE_MENU)
-    ):
-        return n_scenarios
+@dataclass(frozen=True)
+class GroupPlan:
+    capacity: int
+    width: int
+    history_samples: int
 
-    chosen = 1
-    for menu_size in GROUP_SIZE_MENU:
-        if menu_size <= scenarios_that_fit:
-            chosen = max(chosen, menu_size)
-    return chosen
+
+def plan(
+    *,
+    years: int,
+    households: int,
+    scenarios: int,
+    gains: bool,
+    charity: bool,
+    detail: bool,
+    device_bytes: int,
+    gpu: bool,
+    history: tuple[Sample, ...],
+    adaptive: bool,
+) -> GroupPlan:
+    """Choose the fewest groups, then the smallest common width for them."""
+    # Only compare like windows and code paths. Detail output can request
+    # arbitrary columns, so keep it on the original memory budget.
+    matches = [
+        s
+        for s in history
+        if adaptive
+        and gpu
+        and not detail
+        and s.gains == gains
+        and s.charity == charity
+        and s.years == years
+        and 0.8 * households <= s.households <= 1.25 * households
+    ]
+    matches.sort(
+        key=lambda s: (abs(s.households - households), abs(s.scenarios - scenarios))
+    )
+    # Several recent runs of ten scenarios use five lanes even when eight
+    # fit. Keep one observation of the widest comparable success so those
+    # runs do not make the estimator forget what already fit.
+    if len(matches) > 8:
+        widest = max(matches, key=lambda s: s.width)
+        if widest not in matches[:8]:
+            matches[7] = widest
+    samples = tuple(matches[:8])
+    capacity = scenarios_per_program(
+        years, households, gains, device_bytes, gpu, samples=samples
+    )
+    if not adaptive and scenarios > capacity:
+        # Reproduce the original power-of-two menu for families that split.
+        capacity = max(n for n in (1, 2, 4, 8, 16, 32) if n <= capacity)
+    groups = math.ceil(scenarios / capacity)
+    return GroupPlan(capacity, math.ceil(scenarios / groups), len(samples))
 
 
 def read_device_total_bytes(device) -> int:

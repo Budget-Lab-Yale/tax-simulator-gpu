@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import os
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -26,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import jax
+import jaxlib
 
 from taxmodel.config import DEFAULT_LAYER, law_layers, leg_or_none
 from taxmodel.config.interfaces import (
@@ -34,7 +36,7 @@ from taxmodel.config.interfaces import (
 from taxmodel.law.batch import compile_batch
 from taxmodel.law.indexes import index_table_from_frame
 from taxmodel.reporting import detail as detail_output
-from taxmodel.run import group_size
+from taxmodel.run import group_size, history
 from taxmodel.run.plan import ScenarioSpec
 from taxmodel.scenario import prepare
 from taxmodel.scenario import provenance as scenario_provenance
@@ -233,7 +235,8 @@ def family_counters(
     family: Family,
     years: tuple[int, ...],
     economy_key: object,
-    size: int,
+    plan: group_size.GroupPlan,
+    households: int,
     per_call: Sequence[loop.BatchCounters],
 ) -> dict[str, Any]:
     """One family's row in the manifest's counters.
@@ -263,8 +266,11 @@ def family_counters(
         ),
         "runs_the_gains_model": family.runs_the_gains_model,
         "scenarios": len(family.positions),
-        "scenarios_per_program": size,
-        "groups_run": math.ceil(len(family.positions) / size),
+        "households": households,
+        "estimated_capacity": plan.capacity,
+        "history_samples": plan.history_samples,
+        "scenarios_per_program": plan.width,
+        "groups_run": math.ceil(len(family.positions) / plan.width),
         "padding_lanes": sum(group.padding_lanes for group in calls),
         "programs_compiled": sum(group.programs_compiled for group in calls),
         "compile_seconds": sum(group.compile_seconds for group in calls),
@@ -275,7 +281,9 @@ def family_counters(
 
 
 def run_counters(
-    families: list[dict[str, Any]], per_call: Sequence[loop.BatchCounters]
+    families: list[dict[str, Any]],
+    per_call: Sequence[loop.BatchCounters],
+    machine: RunMachine,
 ) -> dict[str, Any]:
     """The whole run's compile and memory counters, with one entry per family.
 
@@ -286,6 +294,12 @@ def run_counters(
     return {
         "measured": True,
         "device": per_call[0].device,
+        "device_kind": machine.device_kind,
+        "adaptive_groups": machine.adaptive_groups,
+        "cpu_model": machine.cpu_model,
+        "location": machine.location,
+        "tax_data_vintage": machine.tax_data_vintage,
+        "device_total_bytes": machine.device_total_bytes,
         "memory_source": per_call[0].memory_source,
         "compiled_programs": sum(counter.programs_compiled for counter in per_call),
         "resident_bytes": max(counter.resident_bytes for counter in per_call),
@@ -332,38 +346,55 @@ class RunMachine:
 
     device_total_bytes: int
     has_its_own_device_memory: bool
+    device_kind: str = ""
+    cpu_model: str = ""
+    location: str = ""
+    tax_data_vintage: str = ""
+    samples: tuple[history.Sample, ...] = ()
+    adaptive_groups: bool = False
 
 
-def read_the_machine() -> RunMachine:
-    """Read the device's memory."""
+def read_the_machine(tax_data_vintage: str, siblings: Path | None) -> RunMachine:
+    """Read device memory and recent comparable measurements once per run."""
     device = jax.devices()[0]
+    gpu = has_its_own_device_memory(device)
+    adaptive = gpu and os.environ.get("TAXMODEL_ADAPTIVE_GROUPS") == "on"
+    cpu = history.cpu_model()
+    location = os.environ.get("CLUSTER", "local")
+    samples = (
+        history.recent(device.device_kind, jaxlib.__version__, tax_data_vintage, siblings)
+        if adaptive
+        else []
+    )
+    samples.sort(key=lambda s: (s.location != location, s.cpu_model != cpu))
     return RunMachine(
         device_total_bytes=group_size.read_device_total_bytes(device),
-        has_its_own_device_memory=has_its_own_device_memory(device),
+        has_its_own_device_memory=gpu,
+        device_kind=device.device_kind,
+        cpu_model=cpu,
+        location=location,
+        tax_data_vintage=tax_data_vintage,
+        samples=tuple(samples),
+        adaptive_groups=adaptive,
     )
 
 
-def group_size_for(
+def group_plan_for(
     family: Family, years: tuple[int, ...], population: Any, machine: RunMachine
-) -> int:
-    """The number of scenarios one compiled year carries for this family.
-
-    A family that fits the memory estimate runs as one group of its own size.
-    Otherwise it is split into the fewest groups the capacity allows, each of
-    the same width: ten scenarios with capacity eight run as two groups of
-    five. All groups share one compiled program.
-    """
-    count = len(family.positions)
-    capacity = group_size.scenarios_per_program(
-        len(years),
-        population.universe.n_slots,
-        family.runs_the_gains_model,
-        machine.device_total_bytes,
-        has_its_own_device_memory=machine.has_its_own_device_memory,
-        n_scenarios=count,
+) -> group_size.GroupPlan:
+    """Plan this family's width using its actual number of household slots."""
+    return group_size.plan(
+        years=len(years),
+        households=population.universe.n_slots,
+        scenarios=len(family.positions),
+        gains=family.runs_the_gains_model,
+        charity=family.charity_double_run,
+        detail=family.detail_request is not None,
+        device_bytes=machine.device_total_bytes,
+        gpu=machine.has_its_own_device_memory,
+        history=machine.samples,
+        adaptive=machine.adaptive_groups,
     )
-    groups = (count + capacity - 1) // capacity
-    return (count + groups - 1) // groups
 
 
 # The program functions a family shares, taken from its first scenario.

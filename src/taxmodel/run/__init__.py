@@ -12,6 +12,7 @@ manifest.
 - `grouping.py`         — which scenarios share one compiled program, the group
                           size, the program cache, and the run's counters
 - `group_size.py`       — the number of scenarios one compiled projection year carries
+- `history.py`          — share memory measurements from completed runs
 - `calibrate.py`        — the calibrate command's pricing pass under current law
 - `output_directory.py` — the run directory: its name, layout, Parquet tables,
                           and run-level manifest
