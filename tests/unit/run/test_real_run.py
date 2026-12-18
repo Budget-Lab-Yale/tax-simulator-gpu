@@ -22,7 +22,7 @@ import pytest
 
 from taxmodel.config import ConfigError
 from taxmodel.reporting import revenue
-from taxmodel.run import scenarios
+from taxmodel.run import history, scenarios
 from taxmodel.run.plan import plan_run
 
 # The three-household population and its two years come from the simulation's
@@ -85,8 +85,18 @@ def test_the_run_directory_holds_the_frozen_layout(finished_run):
     )
 
 
+def test_history_does_not_label_a_supplied_population_with_the_economy_pin(finished_run):
+    (row,) = history.read_manifest(finished_run / "manifest.json")
+    assert row.tax_data_vintage == ""
+    assert row.households == 3
+    assert row.backend == "cpu"
+    assert row.width == 1
+    assert row.peak_bytes == 0
+
+
 def test_the_manifest_row_counts_match_the_files_on_disk(finished_run):
     manifest = json.loads((finished_run / "manifest.json").read_text())
+    assert manifest["reporting"]["minimum_counted_dollars"] == 0.01
     tables = [
         entry
         for entry in manifest["outputs"]

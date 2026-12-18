@@ -16,17 +16,19 @@ The four files and the record universe each one counts:
 * `estate.csv`, the estate tax, everyone.
 * `wealth.csv`, the wealth tax, everyone.
 
-Counts are weighted tax units and dollars are dollars, with no scaling to
-millions or billions. This matches the rest of the model's reporting.
+Counts are weighted tax units. For a dollar column a unit counts when
+its amount is at least one cent in absolute value, before weighting.
+Dollar totals include even sub-cent amounts at full precision. The simple
+filer test uses the same cent threshold for income and deductions. Filing
+flags and expected taxable estates keep their own definitions.
 
 Inputs from the run
 -------------------
 These builders do no household arithmetic. A run reduces its households once
 and hands over, for every world and every year, a weighted sum and a weighted
-count of records with a nonzero value for each result column, plus the four
-counts of units that need a frame column rather than a result column. That is
-`WorldTotals` below, and `projection.tax_totals` maps each evaluated
-(household frame, tax law) cell to one of them.
+count for each result column, plus four counts of units that need a frame
+column. Each `WorldTotals` below holds those results for one evaluated
+(household frame, tax law) cell in `projection.tax_totals`.
 
 The record universe is a property of the column, so the run has to know which
 universe each column belongs to before it reduces. `FILERS_ONLY_COLUMNS` and
@@ -65,8 +67,8 @@ class WorldTotals:
 
     `sums` and `nonzero_counts` are keyed by result column; each value is one
     number per run year. A sum is the weighted total of that column over the
-    column's own record universe; a nonzero count is the weighted number of
-    records in that universe whose value is not zero.
+    column's own record universe. For published dollar columns the
+    `nonzero_counts` field uses the one-cent rule above.
 
     The four unit counts are separate because none of them is a result
     column: they are counted off the household frame and the model's own
@@ -91,9 +93,8 @@ class WorldTotals:
 # Contents of each file
 # ---------------------------------------------------------------------------
 
-# The individual income tax variables. Each contributes two columns to
-# `form1040.csv`: the weighted number of returns with a nonzero value, and the
-# weighted dollar total.
+# The individual income tax variables in `form1040.csv`. Dollar amounts
+# have both a weighted count and a weighted total.
 FORM_1040_VARIABLES: tuple[str, ...] = (
     # Wages and labor income
     "wages",
@@ -253,9 +254,16 @@ ESTATE_TAX_EXPECTED = "est_tax_exp"
 ESTATE_RETURNS_EXPECTED = "est_returns"
 
 # The wealth tax liability column. The file reports its weighted total as
-# `wealth_tax` and the weighted number of records owing any wealth tax as
+# `wealth_tax` and the weighted number owing at least a cent as
 # `wealth_returns`.
 WEALTH_LIABILITY = "liab_wealth"
+
+# A trace of rounding at zero must not add a household's entire weight.
+# Apply the same minimum used to count claimed credits in taxes/calc/liab.py.
+# The estate table reports a mortality-weighted expectation separately.
+DOLLAR_COUNT_COLUMNS = (
+    frozenset(FORM_1040_VARIABLES) - FORM_1040_COUNT_ONLY_VARIABLES
+) | frozenset((*PAYROLL_VARIABLES, WEALTH_LIABILITY))
 
 # The flag marking a return the IRS could plausibly pre-fill: the household
 # files, does not itemize, and has nothing on the return but wages and Social

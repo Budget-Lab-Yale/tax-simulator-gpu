@@ -19,6 +19,7 @@ from collections.abc import Mapping, Sequence
 import jax.numpy as jnp
 
 from taxmodel.law.batch import charity_double_run_offered
+from taxmodel.taxes import MINIMUM_COUNTED_DOLLARS
 from taxmodel.taxes.calc._corners import capped_at, floored_at
 from taxmodel.taxes.calc.agi import calc_agi
 from taxmodel.taxes.calc.credits import (
@@ -473,34 +474,33 @@ def filer_and_expanded_income(records: Records) -> dict[str, Array]:
         + records["salt_workaround_scorp"]
         + records["liab_pr_er"]
     )
-    nothing_but_wages_and_social_security = (
-        (records["txbl_int"] == 0)
-        & (records["div_ord"] == 0)
-        & (records["div_pref"] == 0)
-        & (records["state_ref"] == 0)
-        & (records["txbl_ira_dist"] == 0)
-        & (records["gross_pens_dist"] == 0)
-        & (records["kg_st"] == 0)
-        & (records["kg_lt"] == 0)
-        # A capital loss carried over from earlier years is claimed on
-        # Schedule D even in a year with no sales.
-        & (records["kg_st_carryover"] == 0)
-        & (records["kg_lt_carryover"] == 0)
-        & (records["other_gains"] == 0)
-        & (records["alimony"] == 0)
-        & (records["sole_prop1"] + records["sole_prop2"] == 0)
-        & (records["sch_e"] == 0)
-        & (records["farm1"] + records["farm2"] == 0)
-        & (records["ui"] == 0)
-        & (records["tip_ded"] == 0)
-        & (records["ot_ded"] == 0)
-        & (records["auto_int_ded"] == 0)
-    )
-    simple_filer = (
-        (filer_recomputed != 0)
-        & (records["itemizing"] == 0)
-        & nothing_but_wages_and_social_security
-    )
+    # This is a reporting flag. A rounding residual on a Schedule D line
+    # should not disqualify an otherwise simple return. Use the same dollar
+    # test as the published counts, preserving the exact yes/no flags.
+    simple_filer = (filer_recomputed != 0) & (records["itemizing"] == 0)
+    for amount in (
+        records["txbl_int"],
+        records["div_ord"],
+        records["div_pref"],
+        records["state_ref"],
+        records["txbl_ira_dist"],
+        records["gross_pens_dist"],
+        records["kg_st"],
+        records["kg_lt"],
+        # A carryover is claimed on Schedule D even in a year with no sales.
+        records["kg_st_carryover"],
+        records["kg_lt_carryover"],
+        records["other_gains"],
+        records["alimony"],
+        records["sole_prop1"] + records["sole_prop2"],
+        records["sch_e"],
+        records["farm1"] + records["farm2"],
+        records["ui"],
+        records["tip_ded"],
+        records["ot_ded"],
+        records["auto_int_ded"],
+    ):
+        simple_filer = simple_filer & (jnp.abs(amount) < MINIMUM_COUNTED_DOLLARS)
     produced = {
         "filer_recomputed": filer_recomputed,
         "expanded_inc": expanded_inc,

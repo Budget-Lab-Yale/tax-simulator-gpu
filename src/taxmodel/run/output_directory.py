@@ -112,6 +112,7 @@ from taxmodel.reporting import detail as detail_output
 from taxmodel.reporting import run_tables, tax_totals
 from taxmodel.reporting.run_tables import ScenarioAggregates
 from taxmodel.run import file_writer
+from taxmodel.taxes import MINIMUM_COUNTED_DOLLARS
 
 if TYPE_CHECKING:  # type names only; run/scenarios.py imports this module
     from taxmodel.run.plan import (
@@ -674,6 +675,7 @@ def build_run_manifest(
             for spec in plan.scenarios
             if spec.detail is not None
         ],
+        "reporting": {"minimum_counted_dollars": MINIMUM_COUNTED_DOLLARS},
         "outputs": [*state.written, *not_written],
         "execution": {
             "population_root": str(population_root),

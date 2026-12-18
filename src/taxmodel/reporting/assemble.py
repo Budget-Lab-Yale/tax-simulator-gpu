@@ -60,8 +60,8 @@ class SimulationRun:
     handful of columns instead, and ``detail`` holds them.
 
     ``grid`` holds those totals, and beside each one the weighted count of
-    households with a nonzero value, plus the counts of tax units and returns
-    the published totals files report. Each cell's year entry is a dictionary
+    households meeting its reporting threshold, plus the counts of tax units
+    and returns. Each cell's year entry is a dictionary
     of one-element arrays already carrying the population weights. The
     reporting layer reads these totals directly and subtracts them to form
     each channel's effect.
@@ -438,10 +438,9 @@ def tax_totals_by_cell(
     """Arrange the run's weighted totals the way the four totals files read them.
 
     The run already produced, for every world and year, the weighted sum of
-    each reported column, the weighted count of households with a nonzero
-    value under that name with an `n_` in front, and the counts of tax units
-    and returns. This puts them under the names `reporting/tax_totals.py`
-    looks them up by.
+    each reported column, its weighted count under that name with an `n_`
+    in front, and the counts of tax units and returns. This puts them under
+    the names `reporting/tax_totals.py` looks them up by.
 
     A column the run did not total is left out, so a file that needs it
     reports which one is missing.

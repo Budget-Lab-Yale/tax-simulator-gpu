@@ -240,6 +240,17 @@ def test_a_refundable_credit_makes_a_nonfiler_a_filer():
     # returns the IRS could pre-fill -- but only for someone who files.
     np.testing.assert_array_equal(out["simple_filer"], [1, 1, 1])
 
+    # A dollar amount on either side of zero disqualifies the return once
+    # it reaches a cent. Preserve the actual amount in expanded income.
+    columns["kg_lt"] = jnp.array([-1e-13, 0.01, -0.01])
+    out = statutory_order.filer_and_expanded_income(columns)
+    np.testing.assert_array_equal(out["simple_filer"], [1, 0, 0])
+    np.testing.assert_array_equal(out["expanded_inc"], columns["kg_lt"])
+
+    columns["itemizing"] = jnp.array([1.0, 0.0, 0.0])
+    out = statutory_order.filer_and_expanded_income(columns)
+    np.testing.assert_array_equal(out["simple_filer"], [0, 0, 0])
+
 
 def test_a_capital_loss_carryover_means_a_schedule_d():
     # A filer whose only capital item is a loss carried over from earlier

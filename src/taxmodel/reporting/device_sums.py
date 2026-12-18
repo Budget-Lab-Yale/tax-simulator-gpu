@@ -38,7 +38,7 @@ from taxmodel.reporting import (
 )
 from taxmodel.reporting import detail as detail_output
 from taxmodel.reporting import tax_totals as tax_totals_output
-from taxmodel.taxes import marginal_rates, statutory_order
+from taxmodel.taxes import MINIMUM_COUNTED_DOLLARS, marginal_rates, statutory_order
 from taxmodel.years import world_names, worlds
 
 if TYPE_CHECKING:
@@ -394,8 +394,8 @@ def _totals_for_one_world(
     """One year of one world's per-household columns as totals and counts.
 
     Two numbers come back for each reported column: the weighted sum of the
-    column, under its own name, and the weighted count of households whose
-    value is not zero, under that name with an `n_` in front. Downstream
+    column, under its own name, and the weighted count of households
+    qualifying for it, under that name with an `n_` in front. Downstream
     writers look them up by these names. The five counts of tax units and
     returns are added on top.
 
@@ -440,7 +440,18 @@ def _totals_for_one_world(
             [jnp.asarray(reported[name], dtype=jnp.float64) for name in names]
         )
         sums = block @ counting_weight
-        counts = (block != 0.0).astype(jnp.float64) @ counting_weight
+        # Test dollars before weighting. A negative amount also counts, and
+        # the sum above retains every fraction of a cent. Flags and other
+        # non-dollar columns keep their exact nonzero test.
+        dollars = jnp.asarray(
+            [name in tax_totals_output.DOLLAR_COUNT_COLUMNS for name in names]
+        )[:, None]
+        counted = jnp.where(
+            dollars,
+            jnp.abs(block) >= MINIMUM_COUNTED_DOLLARS,
+            block != 0.0,
+        )
+        counts = counted.astype(jnp.float64) @ counting_weight
         for position, name in enumerate(names):
             totals[name] = sums[position : position + 1]
             totals[f"n_{name}"] = counts[position : position + 1]

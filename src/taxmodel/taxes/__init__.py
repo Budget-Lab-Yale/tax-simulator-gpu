@@ -17,3 +17,7 @@ priced here.
 - `individual_income_tax.py` — marginal tax rates by differentiating the
                                calculators, or by adding a dollar and rerunning
 """
+
+# Reporting convention for dollar counts and the simple-filer test. Apply
+# this per household before weighting. It never rounds a tax or a payment.
+MINIMUM_COUNTED_DOLLARS = 0.01
