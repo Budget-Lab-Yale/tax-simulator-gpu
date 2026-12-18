@@ -128,7 +128,9 @@ def test_the_first_gains_pass_keeps_mechanical_rates_and_wealth():
         )
         full_state, full = one_year.one_year_step(program, full_state, *args)
         counts = dict.fromkeys(counts, 0)
-        rate_state, rates = one_year.gains_rate_year_step(program, rate_state, *args)
+        rate_state, rates = one_year.one_year_step(
+            program, rate_state, *args, gains_rates_only=True
+        )
 
         # Baseline and mechanical build frames. The extra tax calculation is
         # the mechanical tax on gains deemed realized at death.

@@ -422,11 +422,8 @@ def _run_group(
     per_call = [first.counters]
     final_runs = dict(first.runs)
 
-    # For a gains group, the selling choice is solved from the
-    # exported rates and the same compiled program runs again with the
-    # behavioral tables filled in. The second execution's conventional world
-    # is the answer. Its other worlds do not read the behavioral tables and
-    # reproduce the first execution, so every reported number comes from here.
+    # Only the conventional world reads the solved sales. Compute all five
+    # worlds together here so every reported number comes from the same pass.
     behavioral_tables: dict[str, Any] = {}
     if gains:
         with timed("the behavioral gains solves"):

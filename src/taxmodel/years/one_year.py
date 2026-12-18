@@ -3,12 +3,12 @@
 `one_year_step` runs the baseline sweep, then the four reform worlds
 (`worlds.annual_step`: first_order, mechanical_ex_saving, mechanical,
 conventional, then the advance of the wealth stocks), and reduces them to
-the columns the run reports. `gains_rate_year_step` runs the baseline and
-mechanical worlds to produce the inputs for the capital-gains solve.
+the columns the run reports. The short first pass runs just baseline and
+mechanical to produce the inputs for the capital-gains solve.
 A plain Python loop in `years/loop.py` drives the years, so each compiled
 program holds one year.
 
-The report sums taken inside the compiled year (population totals, the
+The separately compiled report sums (population totals, the
 heirs' share of the taxes at death, the distribution table, and the
 marginal-rate table's accumulators) are in `reporting/device_sums.py`. This
 module holds the year step and the host-side helpers that shape a run's
@@ -337,26 +337,33 @@ def baseline_year_step(
     )
 
 
-def reform_year_step(
+def one_year_step(
     program: ScenarioProgram,
     state: worlds.SimulationState,
     raw: Mapping[str, Array],
     reform_law: object,
     baseline_law: object,
-    baseline: BaselineYearOutputs,
     heir: Mapping[str, Array],
     profile: wealth_state.WealthProfileYear,
     year: Array,
     gains_year: object,
     gains_cell_weights_year: object,
     behavior_parameters: object,
-) -> tuple[worlds.SimulationState, YearOutputs]:
-    """One projection year's four reform worlds, reduced to the columns the run reports.
+    *,
+    gains_rates_only: bool = False,
+) -> tuple[worlds.SimulationState, YearOutputs | worlds.GainsRateYearOutputs]:
+    """Compute the year's taxes and advance the wealth stocks.
 
-    The outputs are the new wealth state, the columns the population totals
-    are formed from, the columns the three report programs read, and any
-    per-household columns the run asked for.
+    The gains model needs only baseline taxes and the mechanical world.
+    The full pass also produces every world's report columns and any
+    requested household detail.
     """
+    if gains_rates_only:
+        _, baseline_taxes = _baseline_taxes(program, raw, baseline_law, year)
+    else:
+        baseline = baseline_year_step(program, raw, baseline_law, year, heir)
+        baseline_taxes = baseline.tax_result
+
     # Each law is read for the filing status that law puts the household in.
     # Under a reform repealing head-of-household status those filers are read
     # as single filers, while baseline law still reads them as heads of
@@ -367,7 +374,7 @@ def reform_year_step(
         raw,
         reform_law,
         baseline_law,
-        baseline.tax_result,
+        baseline_taxes,
         state,
         profile,
         year,
@@ -383,7 +390,11 @@ def reform_year_step(
         gains_rate_pricers=program.gains_rate_pricers,
         gains_cell_weights=gains_cell_weights_year,
         behavior_parameters=behavior_parameters,
+        gains_rates_only=gains_rates_only,
     )
+    if gains_rates_only:
+        return next_state, year_results
+
     # The columns the published totals are formed from, selected while the
     # per-household results still exist. The baseline world's were selected in
     # the sweep above. The summing happens in the year's second compiled
@@ -418,84 +429,6 @@ def reform_year_step(
         state_after_year=next_state,
         detail=requested_detail,
         gains_rate_exports=year_results.gains_rate_exports,
-    )
-
-
-def one_year_step(
-    program: ScenarioProgram,
-    state: worlds.SimulationState,
-    raw: Mapping[str, Array],
-    reform_law: object,
-    baseline_law: object,
-    heir: Mapping[str, Array],
-    profile: wealth_state.WealthProfileYear,
-    year: Array,
-    gains_year: object,
-    gains_cell_weights_year: object,
-    behavior_parameters: object,
-) -> tuple[worlds.SimulationState, YearOutputs]:
-    """One projection year: the baseline sweep, then the four reform worlds.
-
-    This is the first and largest of the five programs a projection year
-    compiles. It holds one calendar year, and the same compiled program serves
-    every year of every scenario in the run. The other four programs are the
-    population totals and the three report programs, each of which reads the
-    columns this one produces.
-    """
-    baseline = baseline_year_step(program, raw, baseline_law, year, heir)
-    return reform_year_step(
-        program,
-        state,
-        raw,
-        reform_law,
-        baseline_law,
-        baseline,
-        heir,
-        profile,
-        year,
-        gains_year,
-        gains_cell_weights_year,
-        behavior_parameters,
-    )
-
-
-def gains_rate_year_step(
-    program: ScenarioProgram,
-    state: worlds.SimulationState,
-    raw: Mapping[str, Array],
-    reform_law: object,
-    baseline_law: object,
-    heir: Mapping[str, Array],
-    profile: wealth_state.WealthProfileYear,
-    year: Array,
-    gains_year: object,
-    gains_cell_weights_year: object,
-    behavior_parameters: object,
-) -> tuple[worlds.SimulationState, worlds.GainsRateYearOutputs]:
-    """Run baseline and mechanical for the first pass of the gains model."""
-    del heir
-    _, baseline_taxes = _baseline_taxes(program, raw, baseline_law, year)
-    return worlds.annual_step(
-        raw,
-        law_read_for_each_household(reform_law, raw["filing_status"]),
-        law_read_for_each_household(baseline_law, raw["filing_status"]),
-        baseline_taxes,
-        state,
-        profile,
-        year,
-        program.frame_builder,
-        program.tax_calculator,
-        program.price_calculator,
-        program.behavior_builder,
-        program.taxes_and_prices,
-        program.estate_calculator,
-        program.frozen_gains_builder,
-        gains_year=gains_year,
-        runs_the_gains_model=program.runs_the_gains_model,
-        gains_rate_pricers=program.gains_rate_pricers,
-        gains_cell_weights=gains_cell_weights_year,
-        behavior_parameters=behavior_parameters,
-        gains_rates_only=True,
     )
 
 

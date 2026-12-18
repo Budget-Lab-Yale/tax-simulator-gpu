@@ -446,6 +446,8 @@ def test_the_rate_pass_can_compile_reports_without_forming_them(monkeypatch, sho
     reference = _run_the_batch_runner(program, rates_only=False)
 
     assert rates.counters.programs_compiled == PROGRAMS_IN_A_FULL_PASS + int(short_pass)
+    assert rates.counters.groups[0].short_pass is short_pass
+    assert not full.counters.groups[0].short_pass
     assert rates.runs["scenario"].distribution_table is None
     for name, expected in reference.runs["scenario"].gains_rate_exports.items():
         np.testing.assert_array_equal(rates.runs["scenario"].gains_rate_exports[name], expected)

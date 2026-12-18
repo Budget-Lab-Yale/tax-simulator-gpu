@@ -115,8 +115,8 @@ class AnnualResults:
     raw_frame: dict[str, Array]
     flows_frame: dict[str, Array]
     behavior_frame: dict[str, Array]
-    # Inputs to the capital-gains model's host-side solve: the age cells'
-    # weighted rate sums and the conversion channel's per-household columns.
+    # The gains model reads the age cells' weighted rate sums and the
+    # conversion channel's per-household columns.
     # Each is named for the law and the frame it was measured on
     # (`behavior/gains/builders.py` defines the names). Empty for a scenario without
     # the gains model.
@@ -378,7 +378,7 @@ def annual_step(
     program serves every gains scenario of the same shape. It is passed to
     the two builders and read nowhere else here.
 
-    ``gains_rate_pricers`` measures the rates a gains scenario's host-side
+    ``gains_rate_pricers`` measures the rates a gains scenario's selling
     solve reads (`behavior/gains/builders.py` builds it), and ``gains_cell_weights``
     is this year's slice of the dollars each household brings to its age
     cell, the weights those rates are averaged over before they leave the

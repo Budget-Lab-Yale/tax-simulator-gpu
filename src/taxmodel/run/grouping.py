@@ -265,6 +265,7 @@ def family_counters(
             }
         ),
         "runs_the_gains_model": family.runs_the_gains_model,
+        "short_gains_pass": any(group.short_pass for group in calls),
         "scenarios": len(family.positions),
         "households": households,
         "estimated_capacity": plan.capacity,

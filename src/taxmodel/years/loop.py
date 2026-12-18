@@ -1,8 +1,8 @@
-"""The year loop: many scenarios through one compiled projection year.
+"""Run scenarios through the projection years in order.
 
-The unit of compilation is one calendar year: the baseline sweep and the four
-reform worlds for a single year, with every reporting reduction. The compiled
-year is called once per year by a plain Python loop.
+The full year computes baseline and the four reform worlds. The optional
+short first pass computes baseline and mechanical for the gains model.
+Totals and reports are compiled separately and run only on the final pass.
 
 * The law is data and every scenario reads the same population block, so
   ``jax.vmap`` runs one year of N scenarios side by side through the same
@@ -166,11 +166,10 @@ class BatchScenario:
 class SwitchGroupCounters:
     """One group's compile and memory counters.
 
-    ``programs_compiled`` is the number of programs this call traced and
-    compiled: the projection year, the population totals, and the four
-    reported table families. It is 6 for a full pass that compiled all of
-    them, 0 when the program cache already held them, and 1 for a pass that
-    exported the capital-gains rates only, which compiles the year alone.
+    ``programs_compiled`` counts newly compiled programs. A full pass needs
+    a projection year, population totals and three report programs. The
+    short first pass adds a separate year for the gains rates. A pass may
+    compile programs for both passes together or reuse earlier work.
 
     ``chunk_size`` is the number of scenario lanes in the compiled program,
     the ``scenarios_per_program`` the caller passed.
@@ -201,6 +200,7 @@ class SwitchGroupCounters:
     free_bytes: int
     compile_seconds: float = 0.0
     execute_seconds: float = 0.0
+    short_pass: bool = False
 
 
 @dataclass(frozen=True)
@@ -335,23 +335,20 @@ def run_scenarios(
     at a time. A batch with no gains scenario leaves this out.
 
     ``program_cache`` is a dictionary the caller keeps across the groups and
-    executions of one family and discards when the family finishes. A gains
-    scenario's years run twice around one host solve with the same compiled
-    year and different cell tables. The cache is keyed by the program, the
-    years and ``scenarios_per_program``, not by the number of scenarios in the
-    call, so both executions and any later smaller call at the same fixed size
-    hit one entry. An entry is written as soon as the year program exists and
-    is written again when the totals and the reported tables are compiled. On
-    a hit the counters report zero programs compiled for the programs the
-    entry already held.
+    executions of one family and discards when the family finishes. Both
+    passes share one entry keyed by the program, years and fixed number of
+    lanes (``scenarios_per_program``). It can hold the full year, the
+    shorter gains year, totals and reports. A padded final group reuses
+    these programs even when it has fewer scenarios.
 
     ``rates_only`` runs the projection years for their capital-gains rate
     exports alone. The year program runs every year and the wealth state
     carries forward as usual, but no totals, no reported tables and no
     per-household detail are formed, and the returned runs hold the rate
     exports and nothing else. This is the first of a gains scenario's two
-    executions, which the host-side selling solve reads and the second
-    execution then replaces.
+    executions. With ``TAXMODEL_SEVEN_WORLDS=on`` this pass evaluates only
+    baseline and mechanical. The selling decision reads the same exports
+    in either case.
 
     Set ``compile_reports`` on a rates-only pass that will be followed by a
     full pass using the same program cache. This allows the two passes to
@@ -359,7 +356,7 @@ def run_scenarios(
 
     ``keep_gains_rates`` controls whether a full pass copies each year's
     ``gains_rate_exports`` back to the host. It defaults to true; the second
-    execution of a gains group sets it to false because the host solve has
+    execution of a gains group sets it to false because the gains solve has
     already finished and nothing reads the second execution's rate exports.
     """
     requested_years = one_year.check_years(years)
@@ -477,6 +474,7 @@ def run_scenarios(
                 free_bytes=on_device.measured.free_bytes,
                 compile_seconds=programs.compile_seconds,
                 execute_seconds=programs.execute_seconds,
+                short_pass=programs.short_pass,
             )
         )
 

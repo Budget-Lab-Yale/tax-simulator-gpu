@@ -14,7 +14,7 @@ baseline law and under the reform. The host assembles inputs and launches
 the JAX programs on the run's device. The realization schedule is solved
 backwards over ages and years, and the stock of gain is stepped forwards.
 
-**Host, up front.** The age cells are built from the data: Tax-Data columns,
+**Up front.** The host builds age cells from Tax-Data columns,
 mortality, the heir distribution, and the law's exclusions
 (`scenario/gains_inputs.py`). The frozen recurrence then computes the law
 arithmetic of the reform's treatment of gains at death, with turnover held at
@@ -24,8 +24,8 @@ first-order world, without the corporate markdown of share prices, and one
 for the mechanical worlds, with it.
 
 **Execution one.** The years run with the frozen tables in and the behavioral
-tables at neutral values. The baseline, first-order and mechanical worlds are
-final here, and the program measures three rates the host solve reads: the
+tables at neutral values. Only baseline and mechanical are needed to
+measure the three rates used in the selling decision. These are the
 reform's rates on the mechanical frame (after the frozen pass, so a carryover
 reform's heirs move the measured rate), the same frame's rates under baseline
 law, and the reform's rate on the frame before the frozen pass (the law-only
@@ -42,9 +42,8 @@ choice passes, the priced tax on a deferred dollar, retiming, and the stock
 recurrence. Both legs of the selling choice are priced on the mechanical
 frame, so the comparison isolates the change in law.
 
-**Execution two.** The same compiled program runs again with the behavioral
-tables filled in. Its conventional world is the result; its other worlds do
-not read the behavioral tables and reproduce execution one.
+**Execution two.** All five worlds run with the behavioral tables filled
+in. Only the conventional world reads them. Every report uses this pass.
 
 Everything that varies between scenarios (the cell tables, the death-regime
 codes, the exclusions) is runtime data (:class:`GainsTables`), so one compiled

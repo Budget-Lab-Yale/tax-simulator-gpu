@@ -159,12 +159,11 @@ def _compiled_year(program: ScenarioProgram, *, rates_only: bool = False):
     mapped.
     """
 
-    step = one_year.gains_rate_year_step if rates_only else one_year.one_year_step
     shared = None
     per_lane = 0
     return jax.jit(
         jax.vmap(
-            functools.partial(step, program),
+            functools.partial(one_year.one_year_step, program, gains_rates_only=rates_only),
             in_axes=(
                 per_lane,  # the wealth state carried from last year
                 shared,  # the population
@@ -927,6 +926,7 @@ class GroupPrograms:
                 stack_lanes([lane.initial_state for lane in tracing_lanes]),
                 raw,
             )
+
             def compile_rates():
                 return _compiled_year(program, rates_only=True).lower(
                     *sample.year_arguments
@@ -1049,11 +1049,11 @@ class PassThroughTheYears:
     and `finish` after the last year.
 
     A capital-gains scenario runs its years twice, and the first pass is read
-    only for the rate columns the host-side selling solve needs. That pass
+    only for the rate columns the selling decision needs. That pass
     calls `keep_the_gains_rates` in place of the two forming methods and
-    `keep`, and `finish_the_gains_rates` in place of `finish`. It compiles and
-    runs the year program alone; the totals, the reported tables, the detail
-    columns and the stacked results of a full pass are all skipped.
+    `keep`, and `finish_the_gains_rates` in place of `finish`. The first pass
+    can compile the reports in advance but leaves them for the second pass
+    to run.
 
     A year's results are kept three ways. The small results (population
     totals, distribution tables, marginal-rate sums) stay on the device and
