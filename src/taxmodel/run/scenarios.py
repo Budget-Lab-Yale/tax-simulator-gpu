@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -38,7 +38,7 @@ from taxmodel.config import DEFAULT_LAYER, leg_or_none
 from taxmodel.config.interfaces import (
     interface_root,
 )
-from taxmodel.frame.population import prepare_population
+from taxmodel.frame.population import BridgeLayout, prepare_population
 from taxmodel.reporting import assemble, heir_inputs, run_tables
 from taxmodel.run import compile_cache, host_memory, output_directory
 from taxmodel.run.grouping import (
@@ -77,8 +77,9 @@ class PendingPopulation:
     """A population being read on a background thread while the run starts up.
 
     The read needs only the folder and the years, so it starts as soon as
-    those are known. The run collects it at the first point that needs a
-    household, which is loading the heir structure. Provenance resolution,
+    those are known. On a GPU the first year program can start compiling
+    once the reader supplies the column names and slot count. The full
+    read is collected before loading the heir structure. Provenance resolution,
     opening the run directory, partitioning the scenarios, and compiling the
     partition's laws all run in the meantime.
 
@@ -99,12 +100,19 @@ class PendingPopulation:
     ) -> None:
         self._started = time.perf_counter()
         self._thread = ThreadPoolExecutor(max_workers=1)
+        self._layout: Future[BridgeLayout] = Future()
         self._reading: Future = self._thread.submit(
             prepare_population,
             root,
             tuple(years),
             read_every_year_up_front=read_every_year_up_front,
+            on_layout=self._layout.set_result,
         )
+
+    def layout(self) -> BridgeLayout | None:
+        """Wait only for bridge metadata, or the end of a read with no layout."""
+        wait((self._layout, self._reading), return_when=FIRST_COMPLETED)
+        return self._layout.result() if self._layout.done() else None
 
     def block_until_read(self) -> Any:
         """Wait for the read to finish and return the population.
@@ -220,73 +228,97 @@ def run_scenario_groups(
             compiled = compile_partition_laws(partition, years, economy, config_root)
         host_memory.note("after compiling the partition's laws", trim=True)
 
-        # The heir structure is the first thing that needs a household, so the
-        # background population read is collected here.
-        population = _population_in_hand(population)
-        host_memory.note("after the population read is collected", trim=True)
+        layout = None
+        if machine.has_its_own_device_memory and isinstance(
+            population, PendingPopulation
+        ):
+            layout = population.layout()
+        if layout is None:
+            population = _population_in_hand(population)
 
-        # Read once per partition, since every economy leg in it resolves to
-        # the same Estate-Tax-Distribution publication.
-        heirs = heir_structure(years, population, economy, config_root)
-        print(heir_inputs.describe(heirs))
-        host_memory.note("after the heir structure")
-
-        # The behavior step for scenarios without a gains model. Built once per
-        # partition, since the batch runner compares behavior steps by identity
-        # when deciding which scenarios share a compiled program.
-        plain_behavior = behavior_loader.plain_behavior_builder()
-
-        # The inputs every gains scenario in the partition shares: the
-        # household inputs, the program builders, and the cell weights. Built
-        # when the first gains family arrives.
-        gains_pieces: SharedGainsPieces | None = None
-
+        families = split_into_families(
+            partition, compiled.charity_double_run, provenance, years
+        )
         partition_inputs = PartitionInputs(
             scenarios=tuple(partition),
             compiled=compiled,
             years=years,
             config_root=config_root,
-            population=population,
+            population=layout if layout is not None else population,
             provenance=provenance,
-            heirs=heirs,
-            plain_behavior=plain_behavior,
+            heirs=None,
+            plain_behavior=behavior_loader.plain_behavior_builder(),
             deliver=deliver,
         )
-
-        for family in split_into_families(
-            partition, compiled.charity_double_run, provenance, years
-        ):
-            if family.runs_the_gains_model and gains_pieces is None:
-                with timed("reading the shared gains inputs"):
-                    gains_pieces = shared_gains_pieces(
-                        population,
-                        years,
-                        economy,
-                        config_root,
-                        cluster_death_weight_cap=(
-                            compiled.shared_baseline.scenario.cluster_death_weight_cap
-                        ),
-                    )
-                host_memory.note("after the shared gains inputs", trim=True)
-            # The group size is chosen from the machine's memory
-            # (`run/group_size.py`).
-            plan = group_plan_for(family, years, population, machine)
-            print(
-                f"Group width {plan.width} (capacity {plan.capacity}, "
-                f"{plan.history_samples} previous measurements)"
-            )
-            per_call = _run_family(
-                family,
-                partition_inputs,
-                gains_pieces if family.runs_the_gains_model else None,
-                plan.width,
-            )
-            family_entries.append(
-                family_counters(
-                    family, years, economy_key, plan, population.universe.n_slots, per_call
+        # A plan depends on the slot count, so the layout suffices. Only the
+        # first family can overlap a population read. Each subsequent family
+        # starts with an empty cache, releasing the previous executables.
+        plans = [
+            group_plan_for(family, years, partition_inputs.population, machine)
+            for family in families
+        ]
+        gains_pieces = None
+        program_cache = {}
+        with ThreadPoolExecutor(max_workers=1) as compiler:
+            if layout is not None:
+                partition_inputs = _start_compiling(
+                    families[0],
+                    partition_inputs,
+                    plans[0].width,
+                    economy,
+                    compiler,
+                    program_cache,
                 )
+                population = _population_in_hand(population)
+            host_memory.note("after the population read is collected", trim=True)
+            heirs = heir_structure(years, population, economy, config_root)
+            print(heir_inputs.describe(heirs))
+            host_memory.note("after the heir structure")
+            partition_inputs = replace(
+                partition_inputs, population=population, heirs=heirs
             )
-            every_call.extend(per_call)
+
+            for family, plan in zip(families, plans, strict=True):
+                print(
+                    f"Group width {plan.width} (capacity {plan.capacity}, "
+                    f"{plan.history_samples} previous measurements)"
+                )
+                if family.runs_the_gains_model and gains_pieces is None:
+                    with timed("reading the shared gains inputs"):
+                        gains_pieces = shared_gains_pieces(
+                            population,
+                            years,
+                            economy,
+                            config_root,
+                            cluster_death_weight_cap=(
+                                compiled.shared_baseline.scenario.cluster_death_weight_cap
+                            ),
+                            chain_spec=partition_inputs.chain_spec,
+                        )
+                    if partition_inputs.early_pricers is not None:
+                        gains_pieces.pricers_by_switch[family.charity_double_run] = (
+                            partition_inputs.early_pricers
+                        )
+                    host_memory.note("after the shared gains inputs", trim=True)
+                per_call = _run_family(
+                    family,
+                    partition_inputs,
+                    gains_pieces if family.runs_the_gains_model else None,
+                    plan.width,
+                    program_cache,
+                )
+                program_cache = {}
+                family_entries.append(
+                    family_counters(
+                        family,
+                        years,
+                        economy_key,
+                        plan,
+                        population.universe.n_slots,
+                        per_call,
+                    )
+                )
+                every_call.extend(per_call)
 
     return run_counters(family_entries, every_call, machine)
 
@@ -314,6 +346,55 @@ class PartitionInputs:
     heirs: Any
     plain_behavior: Any
     deliver: Callable[[tuple[ScenarioResult, ...]], None]
+    first_ready: prepare.PreparedScenario | None = None
+    chain_spec: builders.GainsChainSpec | None = None
+    early_pricers: builders.GainsRatePricers | None = None
+
+
+def _start_compiling(
+    family: Family,
+    partition: PartitionInputs,
+    width: int,
+    economy: str,
+    compiler: ThreadPoolExecutor,
+    program_cache: dict,
+) -> PartitionInputs:
+    """Compile from the first member's calculators while the bridge read finishes.
+
+    Program keys include Python functions by identity. Reuse these calculators
+    and rate pricers when the concrete scenarios are assembled.
+    """
+    position = family.positions[0]
+    (ready,) = _prepare_the_group(
+        [partition.scenarios[position]],
+        [partition.compiled.laws[position]],
+        family,
+        partition,
+    )
+    chain = pricers = None
+    if family.runs_the_gains_model:
+        chain = builders.read_gains_chain_spec()
+        pricers = builders.make_gains_rate_pricers(ready.charity_double_run)
+        program = _scenario_program(
+            ready,
+            builders.behavioral_gains_builder_for(chain),
+            builders.frozen_gains_builder_for(chain),
+            pricers,
+        )
+    else:
+        program = _scenario_program(ready, partition.plain_behavior)
+    has_heirs = (
+        heir_inputs.publication_root(
+            economy=leg_or_none(economy), config_root=partition.config_root
+        )
+        is not None
+    )
+    program_cache[program, partition.years, width] = compiler.submit(
+        device.compile_ahead, program, ready, partition.population, width, has_heirs
+    )
+    return replace(
+        partition, first_ready=ready, chain_spec=chain, early_pricers=pricers
+    )
 
 
 def _run_family(
@@ -321,6 +402,7 @@ def _run_family(
     partition: PartitionInputs,
     gains_pieces: SharedGainsPieces | None,
     size: int,
+    program_cache: dict,
 ) -> list[loop.BatchCounters]:
     """Run one family in groups of at most `size` scenarios.
 
@@ -334,7 +416,6 @@ def _run_family(
     members = [partition.scenarios[position] for position in family.positions]
     laws = [partition.compiled.laws[position] for position in family.positions]
     shared_calculators: dict[str, Any] | None = None
-    program_cache: dict[Any, Any] = {}
     per_call: list[loop.BatchCounters] = []
     for start in range(0, len(members), size):
         shared_calculators, counters = _run_group(
@@ -474,7 +555,9 @@ def _prepare_the_group(
     """Bind each member's laws and build its calculators (`scenario/prepare.py`)."""
     compiled = partition.compiled
     return [
-        prepare.prepare_scenario(
+        partition.first_ready
+        if partition.first_ready is not None and spec.id == partition.first_ready.name
+        else prepare.prepare_scenario(
             partition.population,
             partition.years,
             config_root=partition.config_root,
@@ -645,6 +728,7 @@ def shared_gains_pieces(
     config_root: str | Path,
     *,
     cluster_death_weight_cap: float | None = None,
+    chain_spec: builders.GainsChainSpec | None = None,
 ) -> SharedGainsPieces:
     """Read and build the `SharedGainsPieces` for one partition."""
     macro_root = interface_root(
@@ -657,7 +741,8 @@ def shared_gains_pieces(
     host_records = gains_inputs.host_records_by_year(
         population, years, cluster_death_weight_cap
     )
-    chain_spec = builders.read_gains_chain_spec()
+    if chain_spec is None:
+        chain_spec = builders.read_gains_chain_spec()
     charity_deflator_by_year = builders.charity_deflator_for_years(macro_root, years)
     prepass_inputs = many_scenarios.population_prepass(
         host_records,
@@ -769,6 +854,28 @@ def gains_state_for_scenario(
     )
 
 
+def _scenario_program(
+    ready: prepare.PreparedScenario,
+    behavior_builder: Any,
+    frozen_builder: Any = None,
+    pricers: builders.GainsRatePricers | None = None,
+) -> loop.ScenarioProgram:
+    """Static functions for the year, independent of the household values."""
+    return loop.ScenarioProgram(
+        switch_fingerprint=ready.switch_fingerprint,
+        frame_builder=ready.frame_builder,
+        tax_calculator=ready.tax_calculator,
+        price_calculator=ready.price_calculator,
+        taxes_and_prices=ready.taxes_and_prices,
+        estate_calculator=ready.estate_calculator,
+        detail_request=ready.detail_request,
+        behavior_builder=behavior_builder,
+        frozen_gains_builder=frozen_builder,
+        runs_the_gains_model=frozen_builder is not None,
+        gains_rate_pricers=pricers,
+    )
+
+
 def batch_scenario(
     spec: ScenarioSpec,
     ready: prepare.PreparedScenario,
@@ -793,24 +900,15 @@ def batch_scenario(
     conversions, a zero-filled table of the same shape stands in so every
     scenario in the family presents the compiled program the same shapes.
     """
-    program = loop.ScenarioProgram(
-        switch_fingerprint=ready.switch_fingerprint,
-        frame_builder=ready.frame_builder,
-        tax_calculator=ready.tax_calculator,
-        price_calculator=ready.price_calculator,
-        taxes_and_prices=ready.taxes_and_prices,
-        estate_calculator=ready.estate_calculator,
-        detail_request=ready.detail_request,
-        behavior_builder=plain_behavior_builder,
-    )
     gains_tables = None
-    if gains_state is not None:
-        program = replace(
-            program,
-            behavior_builder=gains_state.shared.behavioral_builder,
-            frozen_gains_builder=gains_state.shared.frozen_builder,
-            runs_the_gains_model=True,
-            gains_rate_pricers=gains_state.pricers,
+    if gains_state is None:
+        program = _scenario_program(ready, plain_behavior_builder)
+    else:
+        program = _scenario_program(
+            ready,
+            gains_state.shared.behavioral_builder,
+            gains_state.shared.frozen_builder,
+            gains_state.pricers,
         )
         if conversions is None:
             # Nothing priced yet (the first execution, or a scenario that

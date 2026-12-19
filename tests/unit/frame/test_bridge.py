@@ -134,6 +134,21 @@ def test_a_converted_year_is_what_parsing_the_text_gives(tax_data, converted):
     assert population_checks.frame_differences(parsed, from_bridge) == []
 
 
+def test_bridge_layout_is_available_before_allocating_the_values(converted, monkeypatch):
+    layouts = []
+    allocate = population._empty_values
+
+    def allocate_after_layout(shape, names):
+        assert len(layouts) == 1
+        assert shape == (2, layouts[0].universe.n_slots)
+        return allocate(shape, names)
+
+    monkeypatch.setattr(population, "_empty_values", allocate_after_layout)
+    block = population.prepare_population(converted, [2026, 2027], on_layout=layouts.append)
+    assert layouts[0].universe is block.universe
+    assert layouts[0].field_names == block.field_names
+
+
 def test_the_whole_prepared_population_is_identical_either_way(tax_data, converted):
     years = [2026, 2027]
     from_text = population.prepare_population(tax_data, years)

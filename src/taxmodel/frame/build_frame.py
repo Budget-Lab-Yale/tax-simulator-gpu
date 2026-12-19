@@ -34,7 +34,7 @@ import jax.numpy as jnp
 import pandas as pd
 
 from taxmodel.frame import steps_jax, widowhood
-from taxmodel.frame.population import PopulationSource
+from taxmodel.frame.population import BridgeLayout, PopulationSource
 from taxmodel.scenario.law_by_year import AnnualLaw, cpi_level_series
 from taxmodel.taxes.calc.payroll import calc_employer_fica
 from taxmodel.years import income_adjustments
@@ -118,7 +118,9 @@ def missing_frame_step_inputs(available: Sequence[str]) -> list[str]:
     return sorted(set(FRAME_STEP_RECORD_COLUMNS) - have)
 
 
-def check_population_covers_the_frame_steps(population: PopulationSource) -> None:
+def check_population_covers_the_frame_steps(
+    population: PopulationSource | BridgeLayout,
+) -> None:
     """Stop before tracing if the population cannot feed the frame steps."""
     missing = missing_frame_step_inputs(population.field_names)
     if missing:

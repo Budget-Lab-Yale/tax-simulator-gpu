@@ -158,6 +158,43 @@ def _gains_state(regime_by_year=(1, 1), shared=None):
     )
 
 
+def test_early_gains_and_heir_shapes_match_the_full_batch():
+    import jax
+
+    from taxmodel.frame.population import BridgeLayout
+    from taxmodel.reporting import corporate_spread
+    from taxmodel.years import device
+    from tests.unit.years import test_one_year
+
+    block = test_one_year.population()
+    ready = _prepared()
+    ready.years = YEARS
+    ready.reform_laws = ready.baseline_laws = np.ones(len(YEARS))
+    ready.wealth_profiles = test_one_year.profiles(0.5)
+    ready.corporate_dollars = corporate_spread.no_corporate_tax(len(YEARS))
+    scenario = scenarios.batch_scenario(
+        _spec(), ready, _gains_state(), plain_behavior_builder=None
+    )
+    shapes = device.year_input_shapes(
+        scenario.program,
+        ready,
+        BridgeLayout(block.universe, block.field_names),
+        3,
+        has_heirs=True,
+    )
+    assert set(shapes.heirs) == {"probability_of_inheriting", "inheritance"}
+    assert all(
+        heir.shape == (block.universe.n_slots,) for heir in shapes.heirs.values()
+    )
+    gains, weights = shapes.year_arguments[7:9]
+    assert weights.cell_row.dtype == np.int32
+    assert weights.cell_row.shape == (block.universe.n_slots,)
+    assert gains == jax.tree.map(
+        lambda a: jax.ShapeDtypeStruct((3, *a.shape[1:]), a.dtype),
+        scenario.gains_tables,
+    )
+
+
 def test_a_gains_scenario_composes_the_machinery_and_carries_its_tables_as_data():
     state = _gains_state(regime_by_year=(1, 1))
     scenario = scenarios.batch_scenario(

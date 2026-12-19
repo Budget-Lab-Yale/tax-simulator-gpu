@@ -25,13 +25,16 @@ shape, as with a rate change inside existing brackets.
 from __future__ import annotations
 
 import functools
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from taxmodel.reporting import device_sums
+from taxmodel.frame.population import BridgeLayout
+from taxmodel.reporting import corporate_spread, device_sums
 from taxmodel.years import device as device_module
 from taxmodel.years import loop, one_year
 from tests.unit.years import test_one_year as fixture
@@ -549,6 +552,36 @@ def test_the_counters_say_what_stayed_resident_on_the_device():
 # ---------------------------------------------------------------------------
 # The program cache
 # ---------------------------------------------------------------------------
+
+
+def test_compiling_from_the_layout_reuses_the_program_with_real_inputs():
+    block = fixture.population()
+    layout = BridgeLayout(block.universe, block.field_names)
+    program = a_program()
+    scenarios = three_scenarios(program)
+    ready = replace(
+        scenarios[0], corporate_dollars=corporate_spread.no_corporate_tax(len(YEARS))
+    )
+    key = (program, YEARS, 3)
+    with ThreadPoolExecutor(max_workers=1) as compiler:
+        pending = compiler.submit(
+            device_module.compile_ahead, program, ready, layout, 3, False
+        )
+        cache = {key: pending}
+        early = loop.run_scenarios(
+            block, scenarios, years=YEARS, scenarios_per_program=3, program_cache=cache
+        )
+    assert cache[key] is pending.result()[0]
+    assert early.counters.programs_compiled == PROGRAMS_PER_GROUP
+    again = loop.run_scenarios(
+        block, scenarios[:1], years=YEARS, scenarios_per_program=3, program_cache=cache
+    )
+    assert again.counters.programs_compiled == 0
+    ordinary = loop.run_scenarios(
+        block, scenarios, years=YEARS, scenarios_per_program=3
+    )
+    for name, run in early.runs.items():
+        assert_runs_are_identical(run, ordinary.runs[name], name)
 
 
 def test_a_cached_program_is_reused_without_a_compile():

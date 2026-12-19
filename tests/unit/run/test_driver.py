@@ -323,6 +323,7 @@ def test_entity_shifting_without_the_gains_model_is_refused(tmp_path):
 def test_a_population_read_that_fails_raises_where_the_run_collects_it(tmp_path):
     """The background read is not a way for a bad folder to pass unnoticed."""
     pending = scenarios.PendingPopulation(tmp_path / "no such bridge output", (2027,))
+    assert pending.layout() is None
     with pytest.raises(FileNotFoundError, match="not a population the model can read"):
         pending.block_until_read()
 

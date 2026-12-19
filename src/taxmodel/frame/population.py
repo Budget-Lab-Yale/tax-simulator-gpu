@@ -26,7 +26,7 @@ which puts a narrow column back into float64 with its missing values as NaN.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
@@ -469,6 +469,7 @@ def prepare_population(
     years: Sequence[int],
     seed: int = prepare.DEFAULT_SEED,
     read_every_year_up_front: bool = True,
+    on_layout: Callable[[BridgeLayout], None] | None = None,
 ) -> PopulationSource:
     """Read the run's population and place every year on one set of slots.
 
@@ -479,7 +480,9 @@ def prepare_population(
     """
     if prepare.input_form(tax_data_root) == prepare.BRIDGE_INPUT:
         if read_every_year_up_front:
-            return population_from_bridge(tax_data_root, years, seed=seed)
+            return population_from_bridge(
+                tax_data_root, years, seed=seed, on_layout=on_layout
+            )
         return population_from_bridge_by_year(tax_data_root, years, seed=seed)
     return population_from_tax_data(tax_data_root, years, seed=seed)
 
@@ -525,11 +528,17 @@ def check_bridge_seed(bridge_root: str | Path, seed: int) -> None:
 
 
 @dataclass(frozen=True)
-class _BridgeMetadata:
-    """What spans every year of a bridge read: schema, universe, slots, and draws."""
+class BridgeLayout:
+    """The year program can be traced once the columns and slots are known."""
 
     universe: prepare.RecordUniverse
     field_names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _BridgeMetadata(BridgeLayout):
+    """What spans every year of a bridge read: schema, universe, slots, and draws."""
+
     draws: dict[str, np.ndarray]
     dropped_text_columns: tuple[str, ...]
     slots_by_year: dict[int, np.ndarray]
@@ -603,11 +612,15 @@ def population_from_bridge(
     bridge_root: str | Path,
     years: Sequence[int],
     seed: int = prepare.DEFAULT_SEED,
+    *,
+    on_layout: Callable[[BridgeLayout], None] | None = None,
 ) -> Population:
     """Read bridge Parquet directly into a run's fixed population arrays."""
     bridge_root = Path(bridge_root)
     meta = _read_bridge_metadata(bridge_root, years, seed)
     universe = meta.universe
+    if on_layout is not None:
+        on_layout(BridgeLayout(universe, meta.field_names))
     value_names = value_columns_among(meta.field_names)
     values = _empty_values((len(universe.years), universe.n_slots), value_names)
 

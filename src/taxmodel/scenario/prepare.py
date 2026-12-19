@@ -28,7 +28,7 @@ from taxmodel.config import ScenarioConfig
 from taxmodel.config.errors import ConfigError
 from taxmodel.config.interfaces import interface_root
 from taxmodel.frame import build_frame
-from taxmodel.frame.population import PopulationSource
+from taxmodel.frame.population import BridgeLayout, PopulationSource
 from taxmodel.law import batch
 from taxmodel.law.indexes import read_macro_spliced
 from taxmodel.reporting import corporate_spread, receipts_inputs
@@ -544,7 +544,7 @@ def load_shared_baseline(
 
 
 def prepare_scenario(
-    population: PopulationSource,
+    population: PopulationSource | BridgeLayout,
     years: Sequence[int],
     config_root: str | Path = DEFAULT_CONFIG_ROOT,
     alternative: str | None = None,

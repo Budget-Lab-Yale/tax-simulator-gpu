@@ -29,7 +29,7 @@ import functools
 import math
 import time
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -45,7 +45,8 @@ from taxmodel.years.stacking import stack_lanes
 
 if TYPE_CHECKING:
     # Only for annotations; `years/loop.py` imports this module.
-    from taxmodel.frame.population import PopulationSource
+    from taxmodel.frame.population import BridgeLayout, PopulationSource
+    from taxmodel.scenario.prepare import PreparedScenario
     from taxmodel.years.loop import BatchScenario, ScenarioProgram
 
 Array = jnp.ndarray
@@ -863,6 +864,146 @@ def put_the_run_on_the_device(
     )
 
 
+class _CompiledGroup(NamedTuple):
+    year: object
+    totals: object
+    reports: _ReportPrograms | None
+    layout: dict | None
+
+
+def _compile_group(
+    program: ScenarioProgram,
+    sample: _OneYearsInputs,
+    *,
+    reports: bool,
+    parallel: bool,
+    year=None,
+) -> _CompiledGroup:
+    """Compile from one year's inputs, which can be abstract or concrete."""
+    raw = sample.year_arguments[1]
+
+    def compile_reports(outputs):
+        columns = outputs.reported_columns_by_cell
+        population = jax.eval_shape(device_sums.population_columns_for_totals, raw)
+        totals = _compiled_totals().lower(columns, population).compile()
+        layout = totals_layout(_one_lanes_shapes(columns), population)
+        tables = _compile_reports(
+            _compiled_reports(),
+            outputs.report_columns,
+            sample,
+            jax.eval_shape(device_sums.population_columns_for_reports, raw),
+        )
+        return totals, tables, layout
+
+    if year is None:
+        lowered = _compiled_year(program).lower(*sample.year_arguments)
+        if reports and parallel:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                annual = pool.submit(lowered.compile)
+                results = compile_reports(lowered.out_info[1])
+                return _CompiledGroup(annual.result(), *results)
+        year = lowered.compile()
+    if reports:
+        return _CompiledGroup(year, *compile_reports(year.out_info[1]))
+    return _CompiledGroup(year, None, None, None)
+
+
+def year_input_shapes(
+    program: ScenarioProgram,
+    ready: PreparedScenario,
+    layout: BridgeLayout,
+    width: int,
+    *,
+    has_heirs: bool,
+) -> _OneYearsInputs:
+    """Build the GPU call signature before reading the household values.
+
+    The bridge widens the small integer columns to doubles on device. IDs
+    retain their integer dtype, and the validity mask is boolean. The bound
+    laws and profiles have a year axis that one call replaces with lanes.
+    """
+    from taxmodel.behavior.gains import builders
+    from taxmodel.behavior.gains.settings import read_gains_law
+    from taxmodel.behavior.kg import prepass, stock_inputs
+
+    shape = jax.ShapeDtypeStruct
+    slots = layout.universe.n_slots
+    household = shape((slots,), np.float64)
+    raw = dict.fromkeys(layout.field_names, household)
+    if "id" in raw:
+        raw["id"] = shape((slots,), layout.universe.ids.dtype)
+    raw["valid"] = shape((slots,), np.bool_)
+    heirs = (
+        {"probability_of_inheriting": household, "inheritance": household}
+        if has_heirs
+        else {}
+    )
+
+    def per_year(tree):
+        return jax.tree.map(
+            lambda a: shape(
+                (width, *a.shape[1:]), a.dtype, weak_type=getattr(a, "weak_type", False)
+            ),
+            tree,
+        )
+
+    state = jax.eval_shape(one_year.zero_initial_state, ready.wealth_profiles)
+    state = jax.tree.map(lambda a: shape((width, *a.shape), a.dtype), state)
+    parameters = jax.tree.map(
+        lambda a: shape((width, *a.shape), a.dtype), behavior_parameters.all_neutral()
+    )
+    gains = weights = None
+    if program.runs_the_gains_model:
+        # Use the real table builder so changes to the gains law or cell
+        # layout are reflected in both paths. The large conversion array
+        # is a broadcast view of one scalar and never goes to the device.
+        years = len(ready.years)
+        conversions = np.broadcast_to(
+            np.float64(0), (years, slots, len(stock_inputs.CONVERSION_LEGS))
+        )
+        gains = per_year(
+            builders.runtime_tables(
+                read_gains_law(ready.compiled_law, years),
+                builders.identity_cell_tables(years),
+                conversions=conversions,
+            )
+        )
+        weights = prepass.CellWeights(shape((slots,), np.int32), household, household)
+    return _OneYearsInputs(
+        year_arguments=(
+            state,
+            raw,
+            per_year(ready.reform_laws),
+            per_year(ready.baseline_laws),
+            heirs,
+            per_year(ready.wealth_profiles),
+            shape((), np.float64),
+            gains,
+            weights,
+            parameters,
+        ),
+        heirs=heirs,
+        corporate=per_year(ready.corporate_dollars),
+    )
+
+
+def compile_ahead(
+    program: ScenarioProgram,
+    ready: PreparedScenario,
+    layout: BridgeLayout,
+    width: int,
+    has_heirs: bool,
+) -> tuple[_CompiledGroup, float]:
+    """Trace and compile the first GPU family during input preparation."""
+    with _timed_compile(
+        f"programs for {width} scenario(s) from bridge layout "
+        f"(switch fingerprint {program.switch_fingerprint})"
+    ) as timer:
+        sample = year_input_shapes(program, ready, layout, width, has_heirs=has_heirs)
+        compiled = _compile_group(program, sample, reports=True, parallel=True)
+    return compiled, timer.seconds
+
+
 class GroupPrograms:
     """The programs one group of scenarios runs, and their compile and run times.
 
@@ -897,68 +1038,59 @@ class GroupPrograms:
         self.execute_seconds = 0.0
         self.cache_key = (program, self.requested_years, scenarios_per_program)
         cached = None if program_cache is None else program_cache.get(self.cache_key)
-        self.compiled = None if cached is None else cached[0]
-        self.compiled_totals = None if cached is None else cached[1]
-        self.compiled_reports = None if cached is None else cached[2]
-        self.totals_layout = None if cached is None else cached[3]
         self.compile_seconds = 0.0
         self.programs_compiled = 0
-        need_reports = compile_reports and self.compiled_reports is None
-        if self.compiled is not None and not need_reports:
+        self.pending = None
+        if isinstance(cached, Future):
+            # The first chunk can still stack its lanes and slice the first
+            # year's inputs before it needs the compiled executable.
+            self.pending = cached
             return
+        if cached is None or (compile_reports and cached.reports is None):
+            tracing_lanes = [in_group[0]] * scenarios_per_program
+            with _timed_compile(
+                f"programs for {scenarios_per_program} scenario(s) "
+                f"(switch fingerprint {program.switch_fingerprint})"
+            ) as timer:
+                sample = run.one_years_inputs(
+                    tracing_lanes,
+                    _lanes_side_by_side(tracing_lanes),
+                    0,
+                    stack_lanes([lane.initial_state for lane in tracing_lanes]),
+                    run.read_population_year(0),
+                )
+                self.programs_compiled = int(cached is None)
+                cached = _compile_group(
+                    program,
+                    sample,
+                    reports=compile_reports,
+                    parallel=has_its_own_device_memory(run.device),
+                    year=None if cached is None else cached.year,
+                )
+                if compile_reports:
+                    self.programs_compiled += 1 + len(cached.reports)
+            self.compile_seconds = timer.seconds
+        self._use(cached)
 
-        # Every lane in the group has the same shapes and dtypes.
-        tracing_lanes = [in_group[0]] * scenarios_per_program
-        with _timed_compile(
-            f"programs for {scenarios_per_program} scenario(s) "
-            f"(switch fingerprint {program.switch_fingerprint})"
-        ) as timer:
-            raw = run.read_population_year(0)
-            sample = run.one_years_inputs(
-                tracing_lanes,
-                _lanes_side_by_side(tracing_lanes),
-                0,
-                stack_lanes([lane.initial_state for lane in tracing_lanes]),
-                raw,
-            )
-            if self.compiled is None:
-                lowered = _compiled_year(program).lower(*sample.year_arguments)
-                self.programs_compiled = 1
-                if need_reports and has_its_own_device_memory(run.device):
-                    with ThreadPoolExecutor(max_workers=1) as pool:
-                        annual = pool.submit(lowered.compile)
-                        self.compile_for_reporting(lowered.out_info[1], sample, raw)
-                        self.compiled = annual.result()
-                else:
-                    self.compiled = lowered.compile()
-            if need_reports and self.compiled_reports is None:
-                self.compile_for_reporting(self.compiled.out_info[1], sample, raw)
-        self.compile_seconds = timer.seconds
-        self.store_in_the_cache()
-
-    def compile_for_reporting(self, outputs, sample, raw) -> None:
-        """Prepare the totals and tables for this family's full pass."""
-        columns = outputs.reported_columns_by_cell
-        population = device_sums.population_columns_for_totals(raw)
-        self.compiled_totals = _compiled_totals().lower(columns, population).compile()
-        self.totals_layout = totals_layout(_one_lanes_shapes(columns), population)
-        self.compiled_reports = _compile_reports(
-            _compiled_reports(),
-            outputs.report_columns,
-            sample,
-            device_sums.population_columns_for_reports(raw),
-        )
-        self.programs_compiled += 1 + len(self.compiled_reports)
-
-    def store_in_the_cache(self) -> None:
-        """Put the programs compiled so far into the caller's program cache."""
+    def _use(self, compiled: _CompiledGroup) -> None:
         if self.program_cache is not None:
-            self.program_cache[self.cache_key] = (
-                self.compiled,
-                self.compiled_totals,
-                self.compiled_reports,
-                self.totals_layout,
-            )
+            self.program_cache[self.cache_key] = compiled
+        self.compiled = compiled.year
+        self.compiled_totals = compiled.totals
+        self.compiled_reports = compiled.reports
+        self.totals_layout = compiled.layout
+
+    def finish_early_compile(self) -> float:
+        """Collect the five programs once and return the time spent waiting."""
+        started = time.perf_counter()
+        compiled, self.compile_seconds = self.pending.result()
+        waited = time.perf_counter() - started
+        print(f"host stopwatch: waiting for early compilation took {waited:.1f} s")
+        self.programs_compiled = 2 + len(compiled.reports)
+        self._use(compiled)
+        self.pending = None
+        host_memory.note("after the year program compiles", trim=True)
+        return waited
 
     def demand_bytes(self) -> int:
         """The sum of the compiled programs' reported memory needs.
@@ -1072,6 +1204,9 @@ class PassThroughTheYears:
         self, inputs: _OneYearsInputs
     ) -> tuple[object, one_year.YearOutputs]:
         """Call the compiled year and wait for it; the year's clock stops here."""
+        if self.programs.pending is not None:
+            # Waiting for compilation is excluded from the execution timer.
+            self.year_started += self.programs.finish_early_compile()
         state, outputs = self.programs.compiled(*inputs.year_arguments)
         # Waiting here releases this year's temporaries before the next year
         # allocates its own; the group size was chosen on that basis.

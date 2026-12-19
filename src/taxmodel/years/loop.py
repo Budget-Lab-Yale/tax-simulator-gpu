@@ -386,12 +386,13 @@ def run_scenarios(
             program_cache,
             compile_reports=not rates_only or compile_reports,
         )
-        host_memory.note(
-            "after the year program compiles"
-            if programs.programs_compiled
-            else "after the year program is found in the cache",
-            trim=True,
-        )
+        if programs.pending is None:
+            host_memory.note(
+                "after the year program compiles"
+                if programs.programs_compiled
+                else "after the year program is found in the cache",
+                trim=True,
+            )
 
         # Scenarios run in chunks of exactly ``scenarios_per_program`` lanes.
         chunks = chunk_positions(len(in_group), scenarios_per_program)

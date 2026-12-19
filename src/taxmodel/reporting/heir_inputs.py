@@ -193,6 +193,12 @@ def last_published_year(root: str | Path) -> int | None:
     return max(published) if published else None
 
 
+def publication_root(economy: str | None, config_root: str | Path) -> Path | None:
+    """Find the heir publication before reading any household amounts."""
+    root = Path(interface_root(INTERFACE, economy=economy, config_root=config_root))
+    return root if root.is_dir() else None
+
+
 def load_heir_structure(
     years: Sequence[int],
     ids: Array,
@@ -206,8 +212,8 @@ def load_heir_structure(
     tree is in, and the distribution table then reports only its
     death-exclusive tier.
     """
-    root = interface_root(INTERFACE, economy=economy, config_root=config_root)
-    if not Path(root).is_dir():
+    root = publication_root(economy, config_root)
+    if root is None:
         return None
     return read_heir_structure(root, years, ids)
 
