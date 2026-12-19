@@ -64,6 +64,19 @@ plain Python    arrange the answers into tables and write files on a
                 helper thread
 ```
 
+On a GPU reading the full bridge, the first family can start compiling
+as soon as the laws, household slots and column names are known. The
+compiler uses the shapes and data types of one year at the planned group
+width. While it runs, the host finishes reading the population, loads the
+heirs, prepares gains inputs, solves the frozen pass and stacks the first
+year's inputs. The first year waits for the executable just before calling
+it. Later groups in the family reuse the same programs.
+
+The compile timer includes work that overlaps input preparation. The
+separate wait timer measures how long the first year still had to wait.
+Adding the compile time to the host times would count the overlap twice.
+Use process wall time to measure the saving.
+
 These H200 measurements used the ten-scenario, thirty-year runscript.
 They predate the September 2026 capital-gains rebuild and the redesign
 of the distribution table.
@@ -119,12 +132,41 @@ Each row settles a question by measurement. The job logs hold the detail.
 | Final build on a second H100 with six CPU cores | 178.60 s. The runner selected two groups of five from eight comparable measurements. | 37661352 |
 | Ten scenarios on an H200 with a smaller memory budget | With 43% of device memory, groups of 4 + 4 + 2 took 175.40, 175.31, 176.55 and 184.36 s. Groups of 5 + 5 took 137.43 and 138.80 s. | 37656290, 37659032 |
 | Computing only baseline and mechanical on the first pass (removed) | Saved about 1 s on the H200. On the thirty-year CPU run, differences in marginal rates changed income conversion and moved a receipt by $5.55 million. Both passes reuse the same compiled year. | 37654834, 37656290, 37655547, 37655548, 37658973 |
+| Starting the first GPU compile from the bridge layout, cold cache | On one H200 the control took 133.77 and 130.50 s. Early compilation took 114.82 and 115.81 s. The average saving was 16.82 s (12.7%). | 37698080 |
+| Early compilation with deterministic GPU operations, cold cache | On a second H200 the control took 164.89 s and early compilation took 142.13 s. All 10,947,660 numeric values across 121 tables matched exactly. | 37699065, 37699069 |
+| Early compilation with the cache enabled | The first run of each version took 132.21 s on the control and 117.23 s on the branch. Repeat runs took 73.33 and 74.35 s on the control and 69.07 s on the branch. | 37699116 |
 
 The December 18 comparisons used `ten_top_tax_30yr.csv` in fresh Python
 processes on the same card within each comparison. Timings include startup,
 compilation and writing the results. JAX and CUDA compilation caches were
-off. These performance tests accepted the existing estate and capital-gains
-calibration warnings and reused the 2055 heir data in 2056.
+off except in the cache-enabled comparison. These performance tests
+accepted the existing estate and capital-gains calibration warnings
+and reused the 2055 heir data in 2056.
+
+**Starting the first compile earlier.** We compared `cae7dd3a` with
+`e18c7c27` using six CPU cores, 221,831 household slots and a single
+group of ten scenarios. With cold caches, we ran the control first and
+last. Compilation itself took about 71 s in all four runs. On the branch,
+the first year waited 43.6 and 44.5 s for the programs. The population
+read took 17.5 and 17.4 s during compilation, up from 9.3 and 9.0 s on
+the control. This absorbed some of the 27 s of overlap. Peak GPU memory
+stayed near 50 GB for both versions.
+
+The cache-enabled comparison used the same H200 with a fresh job-local
+cache. The branch still took 73.7 s to compile after the control had run.
+On the repeat, the branch took 13.2 s to trace and load the programs and
+the first year waited less than 0.1 s. Its 4.77 s saving against the
+mean warm control is based on one warm branch run.
+
+With normal GPU operations, all 411,600 counts matched in both comparisons
+(jobs 37698166 and 37699118). Across the five control and four branch runs
+on that card, we compared every pair of controls and every control with
+every branch run (job 37700830). The median root mean square difference
+over 12,000 receipt amounts was $1,317.53 between controls and $1,317.80
+between versions. The largest gaps were $100,439 and $101,084 respectively,
+both on the 2046 conventional total budget effect for `s_ord_r50` (about
+$12 trillion). The largest distribution-table gaps were $116.2 million
+between controls and $113.0 million between versions.
 
 **Checking the compilation changes.** To isolate performance from the
 changes to counts, payment timing and gains retiming, both the control and
